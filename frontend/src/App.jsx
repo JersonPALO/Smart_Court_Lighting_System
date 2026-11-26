@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import ProtectedRoute from "./components/ProtectedRoute";
 import HomePage from "./pages/HomePage";
+import LoginPage from "./pages/LoginPage";
+import ProfilePage from "./pages/ProfilePage";
 import AdminLoginPage from "./pages/AdminLoginPage";
 import AdminDashboardPage from "./pages/AdminDashboardPage";
 import SuccessPage from "./pages/SuccessPage";
@@ -16,6 +18,17 @@ export default function App() {
       <AppShell>
         <Routes>
           <Route path="/" element={<HomePage />} />
+          {/* Customer account */}
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute area="user">
+                <ProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          {/* Admin */}
           <Route path="/admin" element={<AdminLoginPage />} />
           {/* The dashboard is only visible to a logged-in admin */}
           <Route

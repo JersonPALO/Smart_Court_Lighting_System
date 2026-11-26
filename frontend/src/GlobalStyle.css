@@ -845,6 +845,89 @@ tbody tr:last-child td {
   color: var(--ink-soft);
 }
 
+/* ---------- Demo account box (login page) ---------- */
+.demo-box {
+  display: grid;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 18px 22px;
+  background: #fff7dc;
+  border: 1px solid #ecd99a;
+  border-left: 6px solid var(--lamp);
+}
+
+.demo-box h2 {
+  font-size: 26px;
+}
+
+.demo-box p {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.demo-box dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.demo-box dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.demo-box dt {
+  color: var(--ink-soft);
+}
+
+.demo-box dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ---------- Profile page ---------- */
+.profile-card {
+  max-width: 560px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-top: 6px solid var(--lamp);
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 22px;
+  background: var(--ink);
+  color: #fff;
+}
+
+.profile-initial {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: var(--lamp);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 34px;
+  color: var(--ink);
+}
+
+.profile-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 34px;
+  line-height: 1.05;
+}
+
+.profile-user {
+  color: #c3ccd6;
+}
+
 /* ---------- Small screens ---------- */
 @media (max-width: 900px) {
   .layout {

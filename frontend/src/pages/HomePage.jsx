@@ -1,6 +1,6 @@
 // ===== HOME PAGE: customers see the courts, pick one, and pay with GCash =====
 import { useEffect, useMemo, useState } from "react";
-import api from "../api";
+import api, { isUserLoggedIn } from "../api";
 import StatusLight from "../components/StatusLight";
 import CourtDiagram from "../components/CourtDiagram";
 import { formatClock, useCountdown } from "../utils/countdown";
@@ -102,6 +102,16 @@ export default function HomePage() {
     const id = setInterval(fetchState, 5000);
     return () => clearInterval(id);
   }, []);
+
+  // Logged in? Fill in the name from the profile (it can still be changed).
+  const loggedIn = isUserLoggedIn();
+  useEffect(() => {
+    if (!loggedIn) return;
+    api
+      .get("/me")
+      .then((res) => setForm((prev) => (prev.name ? prev : { ...prev, name: res.data.name })))
+      .catch(() => {});
+  }, [loggedIn]);
 
   // A court that became occupied while the customer was choosing cannot stay selected
   const coveredChosen = form.bookCovered && !courts.covered.occupied;
@@ -214,6 +224,7 @@ export default function HomePage() {
               autoComplete="name"
             />
           </label>
+          {loggedIn && <p className="fine-print">You are logged in. This booking will be saved to your profile.</p>}
 
           <fieldset className="field">
             <legend>How long</legend>
