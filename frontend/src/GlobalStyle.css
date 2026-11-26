@@ -270,7 +270,7 @@ h2 {
 }
 
 .court-body {
-  padding: 4px 20px 18px;
+  padding: 16px 20px 18px;
 }
 
 .court-body h2 {
@@ -317,54 +317,36 @@ h2 {
   cursor: not-allowed;
 }
 
-/* ---------- Court drawing ---------- */
+/* ---------- Court photo ---------- */
 .cd {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  aspect-ratio: 16 / 10;
+  background: #cfd7e0;
+}
+
+.cd-photo {
   display: block;
   width: 100%;
-  height: auto;
-  padding: 14px 14px 10px;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 55%;
+  transition: filter 0.4s ease;
 }
 
-.cd-floor {
-  fill: var(--court-covered);
+/* In use: the photo is dimmed so the tag stands out */
+.cd[data-busy="true"] .cd-photo {
+  filter: brightness(0.6) saturate(0.8);
 }
 
-.cd[data-variant="open"] .cd-floor {
-  fill: var(--court-open);
-}
-
-.cd-line {
-  fill: none;
-  stroke: var(--paint);
-  stroke-width: 1.8;
-}
-
-.cd-roof {
-  fill: none;
-  stroke: rgba(246, 244, 236, 0.45);
-  stroke-width: 1.2;
-  stroke-dasharray: 5 4;
-}
-
-/* Outline when the customer picks this court */
-.cd-outline {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 4;
-}
-
-.cd[data-selected="true"] .cd-outline {
-  stroke: var(--lamp);
-}
-
-/* Floodlights: grey when off, amber with a glow when the lighting is on */
-.cd-lamp {
-  fill: #9aa6b4;
-}
-
+/* Warm glow while the lighting is on */
 .cd-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 0%, rgba(255, 197, 49, 0.4), transparent 65%);
   opacity: 0;
-  transition: opacity 0.4s;
+  transition: opacity 0.6s ease;
   pointer-events: none;
 }
 
@@ -372,26 +354,54 @@ h2 {
   opacity: 1;
 }
 
-.cd[data-lit="true"] .cd-lamp {
-  fill: var(--lamp);
-  stroke: #fff3c4;
-  stroke-width: 2;
+/* Amber outline when the customer picks this court */
+.cd[data-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 5px var(--lamp);
+  pointer-events: none;
 }
 
-/* "In use" cover */
-.cd-busy rect:first-child {
-  fill: rgba(18, 32, 47, 0.32);
-}
-
+/* "In use" tag in the middle of the photo */
 .cd-tag {
-  fill: var(--paint);
-}
-
-.cd-busy text {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 6px 20px;
+  background: var(--paint);
+  border-radius: var(--radius);
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 20px;
-  fill: var(--ink);
+  font-size: 30px;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+/* "Floodlights on" badge in the bottom-left corner */
+.cd-lights {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  background: rgba(18, 32, 47, 0.88);
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.cd-lights::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--lamp);
+  box-shadow: 0 0 0 3px rgba(255, 197, 49, 0.35);
 }
 
 /* ---------- Booking ticket (also used for the login form) ---------- */
@@ -880,7 +890,8 @@ tbody tr:last-child td {
 
 /* People who turned off animations get none */
 @media (prefers-reduced-motion: reduce) {
-  .cd-glow {
+  .cd-glow,
+  .cd-photo {
     transition: none;
   }
 
