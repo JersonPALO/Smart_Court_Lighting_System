@@ -37,6 +37,20 @@ const FRONTEND_URL = (process.env.FRONTEND_URL || "http://localhost:5173").repla
 const ADMIN_USER = process.env.ADMIN_USER || "admin";
 const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || "";
 
+// The customer account (there is just one). It is created in the database the
+// first time the server starts. After that, ACCOUNT_PASSWORD can be removed from .env.
+const ACCOUNT_USERNAME = process.env.ACCOUNT_USERNAME || "";
+const ACCOUNT_PASSWORD = process.env.ACCOUNT_PASSWORD || "";
+const ACCOUNT_NAME = process.env.ACCOUNT_NAME || "";
+const ACCOUNT_EMAIL = process.env.ACCOUNT_EMAIL || "";
+const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,30}$/;
+
+// Optional VIEW-ONLY demo account for presentations. It can look at the dashboard
+// but cannot reset anything, and customer names are hidden from it.
+// Leave DEMO_PASSWORD empty to switch the demo account off.
+const DEMO_USER = process.env.DEMO_USER || "demo";
+const DEMO_PASSWORD = process.env.DEMO_PASSWORD || "";
+
 const PAYMONGO_SECRET_KEY = process.env.PAYMONGO_SECRET_KEY || "";
 // Webhook secret (starts with "whsk_") from the PayMongo dashboard.
 const PAYMONGO_WEBHOOK_SECRET = process.env.PAYMONGO_WEBHOOK_SECRET || "";
@@ -76,6 +90,11 @@ function checkConfig() {
   if (problems.length) {
     console.error("\nConfiguration problems:\n - " + problems.join("\n - ") + "\n");
     process.exit(1);
+  }
+
+  if (DEMO_PASSWORD) {
+    console.log(`[info] Demo account is ON (view-only). Username: ${DEMO_USER}`);
+    if (IS_PROD) console.warn("[warn] The demo account is on in production. Remove DEMO_PASSWORD from .env.");
   }
 
   if (!process.env.JWT_SECRET) {
@@ -218,20 +237,59 @@ const revokedTokens = new Map(); // jti -> expiry (seconds)
 // A real-looking hash, so a wrong username takes as long to reject as a wrong password
 const DUMMY_HASH = bcrypt.hashSync("not-the-password", 10);
 
-// Only requests with a valid, unexpired, not-logged-out token get through
-function authAdmin(req, res, next) {
-  const [scheme, token] = (req.headers.authorization || "").split(" ");
-  if (scheme !== "Bearer" || !token) {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
+// The demo password is hashed once at startup, so it is checked the same way as the admin's
+const DEMO_PASSWORD_HASH = DEMO_PASSWORD ? bcrypt.hashSync(DEMO_PASSWORD, 10) : "";
 
+// Shows "Juan Dela Cruz" as "J*** D*** C***" (used for the demo account)
+function maskName(name) {
+  return String(name || "")
+    .split(" ")
+    .filter(Boolean)
+    .map((word) => `${word[0]}***`)
+    .join(" ");
+}
+
+// Only requests with a valid, unexpired, not-logged-out token get through,
+// and only if the token's role is one of the allowed roles.
+//   "admin" = full access      "demo" = view only
+function requireRole(...roles) {
+  return (req, res, next) => {
+    const [scheme, token] = (req.headers.authorization || "").split(" ");
+    if (scheme !== "Bearer" || !token) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
+      if (revokedTokens.has(payload.jti)) throw new Error("Logged out");
+    } catch {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    // Logged in, but this role may not do this action
+    if (!roles.includes(payload.role)) {
+      const message = payload.role === "demo" ? "The demo account is view-only." : "Forbidden";
+      return res.status(403).json({ message });
+    }
+
+    req.admin = payload; // (used by the admin routes)
+    req.auth = payload; // same thing, for the customer routes
+    next();
+  };
+}
+
+// Returns the username of the logged-in customer, or null.
+// Used when creating a booking: a logged-in customer's booking is saved to their profile,
+// and a visitor who is not logged in can still book normally.
+function getLoggedInUsername(req) {
+  const [scheme, token] = (req.headers.authorization || "").split(" ");
+  if (scheme !== "Bearer" || !token) return null;
   try {
     const payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
-    if (payload.role !== "admin" || revokedTokens.has(payload.jti)) throw new Error("Rejected");
-    req.admin = payload;
-    next();
+    return payload.role === "user" && !revokedTokens.has(payload.jti) ? payload.sub : null;
   } catch {
-    res.status(401).json({ message: "Unauthorized" });
+    return null;
   }
 }
 
@@ -256,6 +314,30 @@ const bookingLimiter = rateLimit({
 });
 
 // ===== DATABASE FUNCTIONS =====
+
+// Creates the one customer account from the ACCOUNT_* settings (only if it does not exist yet)
+async function seedAccount() {
+  if (!ACCOUNT_USERNAME || !ACCOUNT_PASSWORD) return;
+
+  if (!USERNAME_PATTERN.test(ACCOUNT_USERNAME) || ACCOUNT_PASSWORD.length < 8) {
+    console.warn("[warn] Account not created: username needs 3-30 letters/numbers and the password at least 8 characters.");
+    return;
+  }
+
+  const [existing] = await pool.query(`SELECT id FROM users WHERE username = ? LIMIT 1`, [ACCOUNT_USERNAME]);
+  if (existing.length > 0) return;
+
+  await pool.execute(
+    `INSERT INTO users (username, password_hash, name_encrypted, email_encrypted) VALUES (?, ?, ?, ?)`,
+    [
+      ACCOUNT_USERNAME,
+      await bcrypt.hash(ACCOUNT_PASSWORD, 12), // hashed, never stored as plain text
+      encryptText(ACCOUNT_NAME || ACCOUNT_USERNAME),
+      encryptText(ACCOUNT_EMAIL),
+    ]
+  );
+  console.log(`[info] Customer account "${ACCOUNT_USERNAME}" created.`);
+}
 
 // Create tables (if needed) and the two courts
 async function initDatabase() {
@@ -302,7 +384,9 @@ async function initDatabase() {
       ends_at DATETIME NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       paid_at DATETIME NULL,
-      INDEX idx_status_created (status, created_at)
+      account_username VARCHAR(30) NULL,
+      INDEX idx_status_created (status, created_at),
+      INDEX idx_account (account_username)
     )
   `);
 
@@ -312,6 +396,26 @@ async function initDatabase() {
 
   await pool.execute(`INSERT IGNORE INTO courts (court_key, court_name) VALUES ('covered', 'Covered Court')`);
   await pool.execute(`INSERT IGNORE INTO courts (court_key, court_name) VALUES ('open', 'Open Court')`);
+
+  // Customer accounts. The password is a bcrypt HASH, the name and email are AES encrypted.
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(30) NOT NULL UNIQUE,
+      password_hash VARCHAR(100) NOT NULL,
+      name_encrypted TEXT NOT NULL,
+      email_encrypted TEXT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  // If the bookings table is from an older version, add the column that links a booking to an account.
+  const [accountColumn] = await pool.query(`SHOW COLUMNS FROM bookings LIKE 'account_username'`);
+  if (accountColumn.length === 0) {
+    await pool.execute(`ALTER TABLE bookings ADD COLUMN account_username VARCHAR(30) NULL, ADD INDEX idx_account (account_username)`);
+  }
+
+  await seedAccount();
 }
 
 // Free courts whose time is up and mark their bookings completed
@@ -413,7 +517,7 @@ async function getHistory(limit = 100) {
 // Reserve the court(s) for a new booking.
 // The courts rows are locked (FOR UPDATE) so two customers clicking at the
 // same moment cannot both get the same court.
-async function reserveBooking(input) {
+async function reserveBooking(input, accountUsername = null) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -443,8 +547,8 @@ async function reserveBooking(input) {
     await conn.execute(
       `INSERT INTO bookings
         (booking_ref, name_encrypted, book_covered, book_open, light_covered, light_open,
-         duration_hours, amount, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', NOW())`,
+         duration_hours, amount, status, created_at, account_username)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', NOW(), ?)`,
       [
         ref,
         encryptText(input.name),
@@ -454,6 +558,7 @@ async function reserveBooking(input) {
         input.lightOpen ? 1 : 0,
         input.hours,
         amount,
+        accountUsername,
       ]
     );
 
@@ -626,6 +731,97 @@ app.get("/api/public/state", async (req, res) => {
   }
 });
 
+// ===== CUSTOMER ACCOUNT =====
+
+// Customer login
+app.post("/api/account/login", loginLimiter, async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+
+    if (typeof username !== "string" || typeof password !== "string" || password.length > 200) {
+      return res.status(400).json({ message: "Enter your username and password." });
+    }
+
+    const [rows] = await pool.query(`SELECT username, password_hash FROM users WHERE username = ? LIMIT 1`, [username]);
+
+    // Always run bcrypt, even for an unknown username, so timing reveals nothing
+    const passwordOk = await bcrypt.compare(password, rows[0]?.password_hash || DUMMY_HASH);
+    if (rows.length === 0 || !passwordOk) {
+      return res.status(401).json({ message: "Invalid username or password." });
+    }
+
+    const token = jwt.sign({ role: "user", sub: rows[0].username }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+
+    res.json({ token });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Login failed." });
+  }
+});
+
+// Customer logout: the token stops working immediately
+app.post("/api/account/logout", requireRole("user"), (req, res) => {
+  revokedTokens.set(req.auth.jti, req.auth.exp);
+  res.json({ message: "Logged out" });
+});
+
+// The logged-in customer's own details (name and email are decrypted here)
+app.get("/api/me", requireRole("user"), async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT username, name_encrypted, email_encrypted, created_at FROM users WHERE username = ? LIMIT 1`,
+      [req.auth.sub]
+    );
+    if (rows.length === 0) return res.status(404).json({ message: "Account not found." });
+
+    res.json({
+      username: rows[0].username,
+      name: safeDecryptText(rows[0].name_encrypted),
+      email: safeDecryptText(rows[0].email_encrypted),
+      createdAt: rows[0].created_at,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load your profile." });
+  }
+});
+
+// The logged-in customer's own bookings. [SECURITY] Only rows linked to THIS account are returned.
+app.get("/api/me/bookings", requireRole("user"), async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT booking_ref, book_covered, book_open, light_covered, light_open,
+              duration_hours, amount, status, created_at, ends_at
+       FROM bookings WHERE account_username = ? ORDER BY created_at DESC LIMIT 50`,
+      [req.auth.sub]
+    );
+
+    res.json({
+      bookings: rows.map((row) => ({
+        bookingRef: row.booking_ref,
+        bookCovered: Boolean(row.book_covered),
+        bookOpen: Boolean(row.book_open),
+        lightCovered: Boolean(row.light_covered),
+        lightOpen: Boolean(row.light_open),
+        durationHours: Number(row.duration_hours),
+        amount: Number(row.amount),
+        status: row.status,
+        createdAt: row.created_at,
+        endsAt: row.ends_at,
+      })),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load your bookings." });
+  }
+});
+
+// ===== ADMIN =====
+
 // Admin login
 app.post("/api/auth/login", loginLimiter, async (req, res) => {
   try {
@@ -635,15 +831,19 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
       return res.status(400).json({ message: "Enter your username and password." });
     }
 
-    // Always run bcrypt, even for a wrong username, so timing reveals nothing
-    const userOk = safeEqual(username, ADMIN_USER);
-    const passwordOk = await bcrypt.compare(password, ADMIN_PASSWORD_HASH || DUMMY_HASH);
+    // Which account is this? The admin account always wins if both names are the same.
+    const isAdmin = safeEqual(username, ADMIN_USER);
+    const isDemo = !isAdmin && Boolean(DEMO_PASSWORD_HASH) && safeEqual(username, DEMO_USER);
 
-    if (!userOk || !passwordOk) {
+    // Always run bcrypt, even for a wrong username, so timing reveals nothing
+    const hash = isAdmin ? ADMIN_PASSWORD_HASH || DUMMY_HASH : isDemo ? DEMO_PASSWORD_HASH : DUMMY_HASH;
+    const passwordOk = await bcrypt.compare(password, hash);
+
+    if ((!isAdmin && !isDemo) || !passwordOk) {
       return res.status(401).json({ message: "Invalid username or password." });
     }
 
-    const token = jwt.sign({ role: "admin" }, JWT_SECRET, {
+    const token = jwt.sign({ role: isAdmin ? "admin" : "demo" }, JWT_SECRET, {
       algorithm: "HS256",
       expiresIn: ADMIN_TOKEN_TTL,
       jwtid: crypto.randomUUID(),
@@ -657,18 +857,26 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
 });
 
 // Admin logout: the token stops working immediately
-app.post("/api/auth/logout", authAdmin, (req, res) => {
+app.post("/api/auth/logout", requireRole("admin", "demo"), (req, res) => {
   revokedTokens.set(req.admin.jti, req.admin.exp);
   res.json({ message: "Logged out" });
 });
 
 // Admin: dashboard data (includes names and the full booking history)
-app.get("/api/admin/dashboard", authAdmin, async (req, res) => {
+app.get("/api/admin/dashboard", requireRole("admin", "demo"), async (req, res) => {
   try {
     const courts = await getCourtsState({ includeDetails: true });
     const history = await getHistory(100);
+    const isDemo = req.admin.role === "demo";
+
+    // [SECURITY] The demo account never sees real customer names
+    if (isDemo) {
+      for (const court of Object.values(courts)) court.occupiedBy = maskName(court.occupiedBy);
+      for (const item of history) item.name = maskName(item.name);
+    }
 
     res.json({
+      role: req.admin.role,
       courts,
       history,
       signalActive: courts.covered.occupied || courts.open.occupied,
@@ -679,9 +887,9 @@ app.get("/api/admin/dashboard", authAdmin, async (req, res) => {
   }
 });
 
-// Admin: free both courts.
+// Admin only (the view-only demo account is refused): free both courts.
 // Bookings are NOT deleted any more, so payment records stay for auditing.
-app.post("/api/admin/reset", authAdmin, async (req, res) => {
+app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -715,7 +923,7 @@ app.post("/api/bookings/create", bookingLimiter, async (req, res) => {
     await releaseExpiredCourts();
     await expireStaleHolds();
 
-    const reservation = await reserveBooking(input);
+    const reservation = await reserveBooking(input, getLoggedInUsername(req)); // saved to the profile if logged in
     if (reservation.conflict) return res.status(409).json({ message: reservation.conflict });
 
     ref = reservation.ref;
