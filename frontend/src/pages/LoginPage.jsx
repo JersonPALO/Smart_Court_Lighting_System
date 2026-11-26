@@ -42,7 +42,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="narrow">
+    <div className="narrow auth-page">
       <h1 className="title">Log in</h1>
       <p className="subtitle">Log in to book a court and to see your bookings.</p>
 

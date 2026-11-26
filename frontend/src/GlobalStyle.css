@@ -155,6 +155,21 @@ h2 {
   max-width: 460px;
 }
 
+/* Login pages: centered on the page (the forms inside stay left-aligned) */
+.auth-page {
+  margin: 0 auto;
+  padding-top: clamp(0px, 5vh, 48px);
+}
+
+.auth-page .title,
+.auth-page .subtitle {
+  text-align: center;
+}
+
+.auth-page .subtitle {
+  margin-inline: auto;
+}
+
 .ref {
   font-weight: 600;
   letter-spacing: 0.02em;

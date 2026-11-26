@@ -3,6 +3,11 @@ import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isLoggedIn, setToken } from "../api";
 
+// Optional demo login shown on this page (set in frontend/.env, see .env.example).
+// Remove these two settings to hide the demo box.
+const DEMO_USER = import.meta.env.VITE_DEMO_USER;
+const DEMO_PASSWORD = import.meta.env.VITE_DEMO_PASSWORD;
+
 export default function AdminLoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -32,7 +37,7 @@ export default function AdminLoginPage() {
   };
 
   return (
-    <div className="narrow">
+    <div className="narrow auth-page">
       <h1 className="title">Admin login</h1>
 
       {params.get("expired") && <p className="notice">Your session ended. Log in again to continue.</p>}
@@ -64,6 +69,34 @@ export default function AdminLoginPage() {
           </p>
         )}
       </form>
+
+      {/* Demo account: a view-only login for presentations */}
+      {DEMO_USER && DEMO_PASSWORD && (
+        <aside className="demo-box">
+          <h2>Demo account</h2>
+          <p>View only. You can look at the dashboard, but customer names are hidden and resetting is turned off.</p>
+          <dl>
+            <div>
+              <dt>Username</dt>
+              <dd>{DEMO_USER}</dd>
+            </div>
+            <div>
+              <dt>Password</dt>
+              <dd>{DEMO_PASSWORD}</dd>
+            </div>
+          </dl>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setUsername(DEMO_USER);
+              setPassword(DEMO_PASSWORD);
+            }}
+          >
+            Fill in demo login
+          </button>
+        </aside>
+      )}
     </div>
   );
 }
