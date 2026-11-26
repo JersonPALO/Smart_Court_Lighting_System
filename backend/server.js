@@ -279,20 +279,6 @@ function requireRole(...roles) {
   };
 }
 
-// Returns the username of the logged-in customer, or null.
-// Used when creating a booking: a logged-in customer's booking is saved to their profile,
-// and a visitor who is not logged in can still book normally.
-function getLoggedInUsername(req) {
-  const [scheme, token] = (req.headers.authorization || "").split(" ");
-  if (scheme !== "Bearer" || !token) return null;
-  try {
-    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
-    return payload.role === "user" && !revokedTokens.has(payload.jti) ? payload.sub : null;
-  } catch {
-    return null;
-  }
-}
-
 // ===== RATE LIMITS (slow down guessing and spam) =====
 const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false });
 
@@ -912,7 +898,8 @@ app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
 });
 
 // Create a booking and a PayMongo (GCash) checkout page
-app.post("/api/bookings/create", bookingLimiter, async (req, res) => {
+// [SECURITY] Only a logged-in customer can book. The booking is saved to their account.
+app.post("/api/bookings/create", bookingLimiter, requireRole("user"), async (req, res) => {
   let ref = null;
 
   try {
@@ -923,7 +910,7 @@ app.post("/api/bookings/create", bookingLimiter, async (req, res) => {
     await releaseExpiredCourts();
     await expireStaleHolds();
 
-    const reservation = await reserveBooking(input, getLoggedInUsername(req)); // saved to the profile if logged in
+    const reservation = await reserveBooking(input, req.auth.sub); // saved to the customer's profile
     if (reservation.conflict) return res.status(409).json({ message: reservation.conflict });
 
     ref = reservation.ref;

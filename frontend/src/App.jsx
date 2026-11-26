@@ -17,7 +17,15 @@ export default function App() {
     <BrowserRouter>
       <AppShell>
         <Routes>
-          <Route path="/" element={<HomePage />} />
+          {/* Booking page: only after logging in */}
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute area="user">
+                <HomePage />
+              </ProtectedRoute>
+            }
+          />
           {/* Customer account */}
           <Route path="/login" element={<LoginPage />} />
           <Route

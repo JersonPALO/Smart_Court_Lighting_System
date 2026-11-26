@@ -1,7 +1,7 @@
 // ===== LOGIN PAGE: the customer logs in to see their profile and bookings =====
 // (The admin has a separate login at /admin.)
 import { useState } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isUserLoggedIn, setUserToken } from "../api";
 
 // Optional "sample account" box (set in frontend/.env, see .env.example).
@@ -16,9 +16,13 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const location = useLocation();
 
-  // Already logged in? Go straight to the profile.
-  if (isUserLoggedIn()) return <Navigate to="/profile" replace />;
+  // After logging in, go back to the page the visitor wanted (the booking page by default)
+  const goTo = location.state?.from?.pathname || "/";
+
+  // Already logged in? Go straight to the booking page.
+  if (isUserLoggedIn()) return <Navigate to={goTo} replace />;
 
   const login = async (e) => {
     e.preventDefault();
@@ -29,7 +33,7 @@ export default function LoginPage() {
     try {
       const res = await api.post("/account/login", { username, password });
       setUserToken(res.data.token);
-      navigate("/profile");
+      navigate(goTo, { replace: true });
     } catch (err) {
       setLoading(false);
       // The same message for a wrong username or a wrong password, so nothing is revealed
@@ -40,7 +44,7 @@ export default function LoginPage() {
   return (
     <div className="narrow">
       <h1 className="title">Log in</h1>
-      <p className="subtitle">See your profile and the courts you have booked.</p>
+      <p className="subtitle">Log in to book a court and to see your bookings.</p>
 
       {params.get("expired") && <p className="notice">Your session ended. Log in again to continue.</p>}
 
