@@ -1,0 +1,886 @@
+// =====================================================================
+//  Court Lighting Rental System - Backend (Node.js + Express + MySQL)
+//
+//  What this server does:
+//    1. Shows the public court status (free / in use, lights on / off).
+//    2. Creates a booking and sends the customer to PayMongo (GCash).
+//    3. Receives PayMongo's "payment paid" webhook and marks the court
+//       as occupied. THIS is what turns the signal light green.
+//    4. Gives the admin a protected dashboard.
+//
+//  Security measures in this file (look for the [SECURITY] tags):
+//    - Webhook signature check, so nobody can fake a payment
+//    - JWT admin login with expiry, logout and login rate limit
+//    - Customer names are encrypted in the database (AES-256-GCM)
+//    - The public API no longer exposes names or payment details
+//    - Input validation, request size limit, security headers, CORS
+//    - Database transactions so two people cannot book the same court
+// =====================================================================
+
+// ===== IMPORTS =====
+require("dotenv").config();
+const express = require("express");
+const cors = require("cors");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
+const bcrypt = require("bcrypt");
+const crypto = require("crypto");
+const axios = require("axios");
+const mysql = require("mysql2/promise");
+
+// ===== CONFIG (everything comes from the .env file) =====
+const IS_PROD = process.env.NODE_ENV === "production";
+const PORT = Number(process.env.PORT || 5000);
+const FRONTEND_URL = (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
+
+const ADMIN_USER = process.env.ADMIN_USER || "admin";
+const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || "";
+
+const PAYMONGO_SECRET_KEY = process.env.PAYMONGO_SECRET_KEY || "";
+// Webhook secret (starts with "whsk_") from the PayMongo dashboard.
+const PAYMONGO_WEBHOOK_SECRET = process.env.PAYMONGO_WEBHOOK_SECRET || "";
+// Development shortcut only: lets you test the webhook with curl. Ignored in production.
+const ALLOW_UNSIGNED_WEBHOOK = !IS_PROD && process.env.ALLOW_UNSIGNED_WEBHOOK === "true";
+
+// Secret used to sign admin login tokens. If it is missing we make a temporary one,
+// which simply means admins have to log in again every time the server restarts.
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(48).toString("hex");
+
+// 32-character key for encrypting customer names.
+const AES_KEY = Buffer.from(process.env.AES_SECRET_KEY || "", "utf8");
+
+// Prices in CENTAVOS per hour (1 peso = 100 centavos). The frontend reads these
+// from the server, so prices are only defined in ONE place.
+const RATES = {
+  coveredCourt: 50000, // P500 / hour
+  openCourt: 40000, // P400 / hour
+  coveredLight: 10000, // P100 / hour
+  openLight: 8000, // P80 / hour
+};
+
+const HOLD_MINUTES = 15; // an unpaid booking reserves the court for this long
+const ADMIN_TOKEN_TTL = "1h"; // admin must log in again after this
+const MAX_HOURS = 24;
+const NAME_PATTERN = /^[\p{L}\p{M}0-9 .,'’-]{2,60}$/u; // letters, numbers, space . , ' -
+const BOOKING_REF_PATTERN = /^BK-[0-9A-F]{12}$/;
+
+// Checks the settings once at startup so mistakes show up immediately
+// instead of in the middle of a payment.
+function checkConfig() {
+  const problems = [];
+  if (!ADMIN_PASSWORD_HASH) problems.push("ADMIN_PASSWORD_HASH is missing (bcrypt hash of the admin password).");
+  if (!PAYMONGO_SECRET_KEY) problems.push("PAYMONGO_SECRET_KEY is missing.");
+  if (AES_KEY.length !== 32) problems.push("AES_SECRET_KEY must be exactly 32 characters.");
+
+  if (problems.length) {
+    console.error("\nConfiguration problems:\n - " + problems.join("\n - ") + "\n");
+    process.exit(1);
+  }
+
+  if (!process.env.JWT_SECRET) {
+    console.warn("[warn] JWT_SECRET is not set. Using a temporary one (admins are logged out on restart).");
+  }
+}
+
+// ===== DATABASE =====
+const pool = mysql.createPool({
+  host: process.env.DB_HOST || "localhost",
+  user: process.env.DB_USER || "root",
+  password: process.env.DB_PASSWORD || "",
+  database: process.env.DB_NAME || "court_booking_db",
+  port: Number(process.env.DB_PORT || 3306),
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
+});
+
+// ===== APP SETUP =====
+const app = express();
+
+app.use(helmet()); // [SECURITY] adds safe HTTP headers
+
+// [SECURITY] Only our own frontend may call this API from a browser (no more "*").
+app.use(
+  cors({
+    origin: FRONTEND_URL,
+    methods: ["GET", "POST"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+
+// ===== HELPERS =====
+
+// Random booking code, e.g. BK-A1B2C3D4E5F6 (48 random bits, hard to guess)
+function makeBookingRef() {
+  return `BK-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+}
+
+// Minutes left until a court is free again (0 if already free)
+function getRemainingMinutes(endsAt) {
+  if (!endsAt) return 0;
+  const diff = new Date(endsAt).getTime() - Date.now();
+  return diff <= 0 ? 0 : Math.ceil(diff / 60000);
+}
+
+// Seconds left until a court is free again (0 if already free).
+// The website uses this to show a live countdown.
+function getRemainingSeconds(endsAt) {
+  if (!endsAt) return 0;
+  const diff = new Date(endsAt).getTime() - Date.now();
+  return diff <= 0 ? 0 : Math.ceil(diff / 1000);
+}
+
+// PayMongo wants "secret_key:" encoded in base64 as the login
+function base64BasicAuth(secretKey) {
+  return Buffer.from(`${secretKey}:`).toString("base64");
+}
+
+// [SECURITY] AES-256-GCM encryption.
+// Every value gets its own random IV and an authentication tag, so the same
+// name never produces the same ciphertext and tampering is detected.
+// Stored format:  v1:<iv>:<tag>:<ciphertext>   (all hex)
+function encryptText(text) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", AES_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(String(text), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ["v1", iv.toString("hex"), tag.toString("hex"), encrypted.toString("hex")].join(":");
+}
+
+function decryptText(payload) {
+  const [version, ivHex, tagHex, dataHex] = String(payload).split(":");
+  if (version !== "v1" || !ivHex || !tagHex || !dataHex) throw new Error("Unknown format");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", AES_KEY, Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
+}
+
+// Decrypt without crashing the request if one row is damaged
+function safeDecryptText(value) {
+  try {
+    return value ? decryptText(value) : "";
+  } catch {
+    return "";
+  }
+}
+
+// Compare two secrets without leaking information through timing
+function safeEqual(a, b) {
+  const hashA = crypto.createHash("sha256").update(String(a)).digest();
+  const hashB = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+// Total price in centavos for a validated booking
+function calculateAmount({ bookCovered, bookOpen, lightCovered, lightOpen, hours }) {
+  let amount = 0;
+  if (bookCovered) amount += (RATES.coveredCourt + (lightCovered ? RATES.coveredLight : 0)) * hours;
+  if (bookOpen) amount += (RATES.openCourt + (lightOpen ? RATES.openLight : 0)) * hours;
+  return amount;
+}
+
+// [SECURITY] Never trust the browser. Check and clean everything it sends.
+function validateBookingInput(body = {}) {
+  const name = typeof body.name === "string" ? body.name.trim().replace(/\s+/g, " ") : "";
+  if (!NAME_PATTERN.test(name)) {
+    return { error: "Enter your name (2-60 characters, letters and numbers only)." };
+  }
+
+  // Only a real `true` counts, so strings like "false" cannot sneak in
+  const bookCovered = body.bookCovered === true;
+  const bookOpen = body.bookOpen === true;
+  if (!bookCovered && !bookOpen) return { error: "Select at least one court." };
+
+  const hours = Number(body.durationHours);
+  if (!Number.isInteger(hours) || hours < 1 || hours > MAX_HOURS) {
+    return { error: `Duration must be between 1 and ${MAX_HOURS} hours.` };
+  }
+
+  return {
+    value: {
+      name,
+      hours,
+      bookCovered,
+      bookOpen,
+      // Lighting only counts if its court is booked
+      lightCovered: bookCovered && body.lightCovered === true,
+      lightOpen: bookOpen && body.lightOpen === true,
+    },
+  };
+}
+
+// ===== ADMIN LOGIN (JWT) =====
+
+// Logged-out tokens are remembered here until they expire anyway
+const revokedTokens = new Map(); // jti -> expiry (seconds)
+
+// A real-looking hash, so a wrong username takes as long to reject as a wrong password
+const DUMMY_HASH = bcrypt.hashSync("not-the-password", 10);
+
+// Only requests with a valid, unexpired, not-logged-out token get through
+function authAdmin(req, res, next) {
+  const [scheme, token] = (req.headers.authorization || "").split(" ");
+  if (scheme !== "Bearer" || !token) {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
+
+  try {
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
+    if (payload.role !== "admin" || revokedTokens.has(payload.jti)) throw new Error("Rejected");
+    req.admin = payload;
+    next();
+  } catch {
+    res.status(401).json({ message: "Unauthorized" });
+  }
+}
+
+// ===== RATE LIMITS (slow down guessing and spam) =====
+const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false });
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 8, // 8 wrong attempts per 15 minutes per IP
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many login attempts. Try again in 15 minutes." },
+});
+
+const bookingLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many booking attempts. Please wait a few minutes." },
+});
+
+// ===== DATABASE FUNCTIONS =====
+
+// Create tables (if needed) and the two courts
+async function initDatabase() {
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS courts (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      court_key VARCHAR(20) NOT NULL UNIQUE,
+      court_name VARCHAR(100) NOT NULL,
+      occupied TINYINT(1) NOT NULL DEFAULT 0,
+      lighting TINYINT(1) NOT NULL DEFAULT 0,
+      occupied_by_encrypted TEXT NULL,
+      ends_at DATETIME NULL,
+      duration_hours INT NOT NULL DEFAULT 0,
+      booking_ref VARCHAR(50) NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+
+  // Booking status meanings:
+  //   pending_payment - waiting for the customer to pay (court is held for HOLD_MINUTES)
+  //   paid            - paid, court is in use
+  //   completed       - time is up
+  //   cancelled       - customer cancelled before paying
+  //   expired         - customer never paid within HOLD_MINUTES
+  //   refund_needed   - customer paid but the court was already taken (admin must refund)
+  const statusEnum =
+    "ENUM('pending_payment','paid','completed','cancelled','expired','refund_needed') NOT NULL DEFAULT 'pending_payment'";
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS bookings (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      booking_ref VARCHAR(50) NOT NULL UNIQUE,
+      name_encrypted TEXT NOT NULL,
+      book_covered TINYINT(1) NOT NULL DEFAULT 0,
+      book_open TINYINT(1) NOT NULL DEFAULT 0,
+      light_covered TINYINT(1) NOT NULL DEFAULT 0,
+      light_open TINYINT(1) NOT NULL DEFAULT 0,
+      duration_hours INT NOT NULL,
+      amount INT NOT NULL,
+      status ${statusEnum},
+      checkout_session_id VARCHAR(255) NULL,
+      payment_reference_number VARCHAR(255) NULL,
+      ends_at DATETIME NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      paid_at DATETIME NULL,
+      INDEX idx_status_created (status, created_at)
+    )
+  `);
+
+  // If the table already existed from the old version, add the new statuses.
+  // Safe to run every time.
+  await pool.execute(`ALTER TABLE bookings MODIFY status ${statusEnum}`);
+
+  await pool.execute(`INSERT IGNORE INTO courts (court_key, court_name) VALUES ('covered', 'Covered Court')`);
+  await pool.execute(`INSERT IGNORE INTO courts (court_key, court_name) VALUES ('open', 'Open Court')`);
+}
+
+// Free courts whose time is up and mark their bookings completed
+async function releaseExpiredCourts() {
+  const [expired] = await pool.query(
+    `SELECT court_key, booking_ref FROM courts
+     WHERE occupied = 1 AND ends_at IS NOT NULL AND ends_at <= NOW()`
+  );
+
+  for (const court of expired) {
+    await pool.execute(
+      `UPDATE courts
+       SET occupied = 0, lighting = 0, occupied_by_encrypted = NULL,
+           ends_at = NULL, duration_hours = 0, booking_ref = NULL
+       WHERE court_key = ?`,
+      [court.court_key]
+    );
+
+    if (court.booking_ref) {
+      await pool.execute(
+        `UPDATE bookings SET status = 'completed' WHERE booking_ref = ? AND status = 'paid'`,
+        [court.booking_ref]
+      );
+    }
+  }
+}
+
+// Unpaid bookings stop holding a court after HOLD_MINUTES
+async function expireStaleHolds() {
+  await pool.query(
+    `UPDATE bookings SET status = 'expired'
+     WHERE status = 'pending_payment' AND created_at < (NOW() - INTERVAL ? MINUTE)`,
+    [HOLD_MINUTES]
+  );
+}
+
+// Current status of both courts.
+// includeDetails = true is ONLY for the admin (adds the booker's name, etc).
+async function getCourtsState({ includeDetails = false } = {}) {
+  await releaseExpiredCourts();
+
+  const [rows] = await pool.query(
+    `SELECT court_key, occupied, lighting, occupied_by_encrypted, ends_at, duration_hours, booking_ref
+     FROM courts`
+  );
+
+  const courts = {};
+  for (const key of ["covered", "open"]) {
+    courts[key] = { occupied: false, lighting: false, endsAt: null, remainingMinutes: 0, remainingSeconds: 0 };
+  }
+
+  for (const row of rows) {
+    const court = {
+      occupied: Boolean(row.occupied),
+      lighting: Boolean(row.lighting),
+      endsAt: row.ends_at,
+      remainingMinutes: getRemainingMinutes(row.ends_at),
+      remainingSeconds: getRemainingSeconds(row.ends_at),
+    };
+
+    if (includeDetails) {
+      court.occupiedBy = safeDecryptText(row.occupied_by_encrypted);
+      court.durationHours = Number(row.duration_hours || 0);
+      court.bookingRef = row.booking_ref || "";
+    }
+
+    courts[row.court_key] = court;
+  }
+
+  return courts;
+}
+
+// Convert a bookings row for the ADMIN dashboard
+function serializeBookingRow(row) {
+  return {
+    bookingRef: row.booking_ref,
+    name: safeDecryptText(row.name_encrypted),
+    bookCovered: Boolean(row.book_covered),
+    bookOpen: Boolean(row.book_open),
+    lightCovered: Boolean(row.light_covered),
+    lightOpen: Boolean(row.light_open),
+    durationHours: Number(row.duration_hours),
+    amount: Number(row.amount),
+    status: row.status,
+    paymentReferenceNumber: row.payment_reference_number,
+    endsAt: row.ends_at,
+    createdAt: row.created_at,
+    paidAt: row.paid_at,
+  };
+}
+
+async function getHistory(limit = 100) {
+  const [rows] = await pool.query(`SELECT * FROM bookings ORDER BY created_at DESC LIMIT ?`, [Number(limit)]);
+  return rows.map(serializeBookingRow);
+}
+
+// ===== BOOKING LOGIC =====
+
+// Reserve the court(s) for a new booking.
+// The courts rows are locked (FOR UPDATE) so two customers clicking at the
+// same moment cannot both get the same court.
+async function reserveBooking(input) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [courtRows] = await conn.query(`SELECT court_key, occupied FROM courts FOR UPDATE`);
+    const occupied = Object.fromEntries(courtRows.map((c) => [c.court_key, Boolean(c.occupied)]));
+
+    // Courts that someone else is currently in the middle of paying for
+    const [holds] = await conn.query(
+      `SELECT book_covered, book_open FROM bookings WHERE status = 'pending_payment'`
+    );
+    const heldCovered = holds.some((h) => h.book_covered);
+    const heldOpen = holds.some((h) => h.book_open);
+
+    if (input.bookCovered && (occupied.covered || heldCovered)) {
+      await conn.rollback();
+      return { conflict: "The Covered Court is taken or being booked right now." };
+    }
+    if (input.bookOpen && (occupied.open || heldOpen)) {
+      await conn.rollback();
+      return { conflict: "The Open Court is taken or being booked right now." };
+    }
+
+    const ref = makeBookingRef();
+    const amount = calculateAmount(input);
+
+    await conn.execute(
+      `INSERT INTO bookings
+        (booking_ref, name_encrypted, book_covered, book_open, light_covered, light_open,
+         duration_hours, amount, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', NOW())`,
+      [
+        ref,
+        encryptText(input.name),
+        input.bookCovered ? 1 : 0,
+        input.bookOpen ? 1 : 0,
+        input.lightCovered ? 1 : 0,
+        input.lightOpen ? 1 : 0,
+        input.hours,
+        amount,
+      ]
+    );
+
+    await conn.commit();
+    return { ref, amount };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+// Called by the webhook after PayMongo confirms the payment.
+// Safe to call twice for the same booking (PayMongo may retry).
+async function confirmPayment(ref, paidAmount) {
+  await releaseExpiredCourts();
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [rows] = await conn.query(`SELECT * FROM bookings WHERE booking_ref = ? FOR UPDATE`, [ref]);
+    if (rows.length === 0) {
+      await conn.commit();
+      return;
+    }
+
+    const booking = rows[0];
+
+    // Already handled before? Then do nothing (stops replayed webhooks).
+    if (!["pending_payment", "expired", "cancelled"].includes(booking.status)) {
+      await conn.commit();
+      return;
+    }
+
+    const [courtRows] = await conn.query(`SELECT court_key, occupied FROM courts FOR UPDATE`);
+    const courtTaken = courtRows.some(
+      (c) =>
+        c.occupied &&
+        ((c.court_key === "covered" && booking.book_covered) || (c.court_key === "open" && booking.book_open))
+    );
+    const amountMismatch = Number.isFinite(paidAmount) && paidAmount !== Number(booking.amount);
+
+    // Money arrived but we cannot give the court: flag it for a manual refund.
+    if (courtTaken || amountMismatch) {
+      await conn.execute(
+        `UPDATE bookings SET status = 'refund_needed', paid_at = NOW() WHERE booking_ref = ?`,
+        [ref]
+      );
+      await conn.commit();
+      console.warn(`[refund needed] ${ref} (courtTaken=${courtTaken}, amountMismatch=${amountMismatch})`);
+      return;
+    }
+
+    const endsAt = new Date(Date.now() + Number(booking.duration_hours) * 60 * 60 * 1000);
+
+    await conn.execute(
+      `UPDATE bookings SET status = 'paid', paid_at = NOW(), ends_at = ? WHERE booking_ref = ?`,
+      [endsAt, ref]
+    );
+
+    // Mark each booked court as occupied (this is what the signal light / device reads)
+    const occupy = [
+      ["covered", booking.book_covered, booking.light_covered],
+      ["open", booking.book_open, booking.light_open],
+    ];
+    for (const [key, booked, lit] of occupy) {
+      if (!booked) continue;
+      await conn.execute(
+        `UPDATE courts
+         SET occupied = 1, lighting = ?, occupied_by_encrypted = ?,
+             ends_at = ?, duration_hours = ?, booking_ref = ?
+         WHERE court_key = ?`,
+        [lit ? 1 : 0, booking.name_encrypted, endsAt, booking.duration_hours, ref, key]
+      );
+    }
+
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+// [SECURITY] Checks that a webhook really came from PayMongo.
+// PayMongo signs every webhook: HMAC-SHA256 of "<timestamp>.<raw body>" using
+// your webhook secret. The header looks like:  t=...,te=<test sig>,li=<live sig>
+function verifyPayMongoSignature(rawBody, header) {
+  if (!PAYMONGO_WEBHOOK_SECRET) return ALLOW_UNSIGNED_WEBHOOK; // no secret = reject (fail closed)
+  if (!header) return false;
+
+  const parts = {};
+  for (const piece of header.split(",")) {
+    const i = piece.indexOf("=");
+    if (i > 0) parts[piece.slice(0, i).trim()] = piece.slice(i + 1).trim();
+  }
+  if (!parts.t) return false;
+
+  const expected = crypto
+    .createHmac("sha256", PAYMONGO_WEBHOOK_SECRET)
+    .update(`${parts.t}.${rawBody.toString("utf8")}`)
+    .digest("hex");
+
+  return [parts.te, parts.li].filter(Boolean).some((sig) => safeEqual(sig, expected));
+}
+
+// ===== ROUTES =====
+
+// PayMongo webhook.
+// It must come BEFORE express.json() because the signature is calculated on the
+// raw, untouched request body.
+app.post("/api/paymongo/webhook", express.raw({ type: "*/*", limit: "100kb" }), async (req, res) => {
+  const rawBody = req.body;
+
+  if (!Buffer.isBuffer(rawBody) || !verifyPayMongoSignature(rawBody, req.get("paymongo-signature"))) {
+    return res.sendStatus(401);
+  }
+
+  let event;
+  try {
+    event = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return res.sendStatus(400);
+  }
+
+  const attrs = event?.data?.attributes;
+
+  // We only care about successful payments
+  if (attrs?.type !== "checkout_session.payment.paid") return res.sendStatus(200);
+
+  const session = attrs.data;
+  const ref = session?.attributes?.reference_number || session?.attributes?.metadata?.bookingRef;
+  const paidAmount = session?.attributes?.payments?.[0]?.attributes?.amount;
+
+  if (!ref || !BOOKING_REF_PATTERN.test(ref)) return res.sendStatus(200);
+
+  try {
+    await confirmPayment(ref, typeof paidAmount === "number" ? paidAmount : NaN);
+    res.sendStatus(200);
+  } catch (err) {
+    // Answer with an error so PayMongo retries later and the payment is not lost
+    console.error("Webhook processing failed:", err);
+    res.sendStatus(500);
+  }
+});
+
+// Everything below accepts JSON (small bodies only) and is rate limited
+app.use(express.json({ limit: "10kb" }));
+app.use("/api", apiLimiter);
+
+// Health check
+app.get("/api/health", (req, res) => res.json({ ok: true }));
+
+// Public: court status + prices. [SECURITY] No names, no payment info.
+app.get("/api/public/state", async (req, res) => {
+  try {
+    const courts = await getCourtsState();
+    res.json({
+      courts,
+      rates: RATES,
+      holdMinutes: HOLD_MINUTES,
+      signalActive: courts.covered.occupied || courts.open.occupied,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load court status." });
+  }
+});
+
+// Admin login
+app.post("/api/auth/login", loginLimiter, async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+
+    if (typeof username !== "string" || typeof password !== "string" || password.length > 200) {
+      return res.status(400).json({ message: "Enter your username and password." });
+    }
+
+    // Always run bcrypt, even for a wrong username, so timing reveals nothing
+    const userOk = safeEqual(username, ADMIN_USER);
+    const passwordOk = await bcrypt.compare(password, ADMIN_PASSWORD_HASH || DUMMY_HASH);
+
+    if (!userOk || !passwordOk) {
+      return res.status(401).json({ message: "Invalid username or password." });
+    }
+
+    const token = jwt.sign({ role: "admin" }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+
+    res.json({ token });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Login failed." });
+  }
+});
+
+// Admin logout: the token stops working immediately
+app.post("/api/auth/logout", authAdmin, (req, res) => {
+  revokedTokens.set(req.admin.jti, req.admin.exp);
+  res.json({ message: "Logged out" });
+});
+
+// Admin: dashboard data (includes names and the full booking history)
+app.get("/api/admin/dashboard", authAdmin, async (req, res) => {
+  try {
+    const courts = await getCourtsState({ includeDetails: true });
+    const history = await getHistory(100);
+
+    res.json({
+      courts,
+      history,
+      signalActive: courts.covered.occupied || courts.open.occupied,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load the dashboard." });
+  }
+});
+
+// Admin: free both courts.
+// Bookings are NOT deleted any more, so payment records stay for auditing.
+app.post("/api/admin/reset", authAdmin, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(
+      `UPDATE courts
+       SET occupied = 0, lighting = 0, occupied_by_encrypted = NULL,
+           ends_at = NULL, duration_hours = 0, booking_ref = NULL`
+    );
+    await conn.execute(`UPDATE bookings SET status = 'completed' WHERE status = 'paid'`);
+    await conn.execute(`UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment'`);
+    await conn.commit();
+    res.json({ message: "Courts reset." });
+  } catch (err) {
+    await conn.rollback();
+    console.error(err);
+    res.status(500).json({ message: "Reset failed." });
+  } finally {
+    conn.release();
+  }
+});
+
+// Create a booking and a PayMongo (GCash) checkout page
+app.post("/api/bookings/create", bookingLimiter, async (req, res) => {
+  let ref = null;
+
+  try {
+    const checked = validateBookingInput(req.body);
+    if (checked.error) return res.status(400).json({ message: checked.error });
+    const input = checked.value;
+
+    await releaseExpiredCourts();
+    await expireStaleHolds();
+
+    const reservation = await reserveBooking(input);
+    if (reservation.conflict) return res.status(409).json({ message: reservation.conflict });
+
+    ref = reservation.ref;
+
+    // Ask PayMongo for a checkout page
+    const response = await axios.post(
+      "https://api.paymongo.com/v1/checkout_sessions",
+      {
+        data: {
+          attributes: {
+            line_items: [
+              {
+                name: `Court booking ${ref}`, // [SECURITY] no customer name sent to PayMongo
+                amount: reservation.amount,
+                currency: "PHP",
+                quantity: 1,
+              },
+            ],
+            payment_method_types: ["gcash"],
+            success_url: `${FRONTEND_URL}/success?bookingRef=${ref}`,
+            cancel_url: `${FRONTEND_URL}/cancel?bookingRef=${ref}`,
+            reference_number: ref,
+            metadata: { bookingRef: ref },
+          },
+        },
+      },
+      {
+        headers: {
+          Authorization: `Basic ${base64BasicAuth(PAYMONGO_SECRET_KEY)}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 15000,
+      }
+    );
+
+    const data = response.data?.data;
+    const checkoutUrl = data?.attributes?.checkout_url;
+    if (!checkoutUrl) throw new Error("PayMongo did not return a checkout URL");
+
+    await pool.execute(
+      `UPDATE bookings SET checkout_session_id = ?, payment_reference_number = ? WHERE booking_ref = ?`,
+      [data.id || null, data.attributes?.reference_number || ref, ref]
+    );
+
+    res.json({ bookingRef: ref, paymentUrl: checkoutUrl });
+  } catch (err) {
+    console.error("Create booking failed:", err.response?.data || err.message);
+
+    // Release the hold so the court is not stuck waiting for a payment page that never opened
+    if (ref) {
+      await pool
+        .execute(`UPDATE bookings SET status = 'cancelled' WHERE booking_ref = ? AND status = 'pending_payment'`, [ref])
+        .catch(() => {});
+    }
+
+    res.status(502).json({ message: "Could not open the payment page. Please try again." });
+  }
+});
+
+// Cancel an UNPAID booking (used by the cancel page after leaving PayMongo)
+app.post("/api/bookings/cancel", bookingLimiter, async (req, res) => {
+  try {
+    const ref = req.body?.bookingRef;
+    if (typeof ref !== "string" || !BOOKING_REF_PATTERN.test(ref)) {
+      return res.status(400).json({ message: "Invalid booking reference." });
+    }
+
+    const [rows] = await pool.query(`SELECT status FROM bookings WHERE booking_ref = ? LIMIT 1`, [ref]);
+    if (rows.length === 0) return res.status(404).json({ message: "Booking not found." });
+
+    const { status } = rows[0];
+
+    // Already cancelled or expired: nothing to do
+    if (status === "cancelled" || status === "expired") {
+      return res.json({ message: "Booking cancelled." });
+    }
+
+    // [SECURITY] Only a booking that is still waiting for payment can be cancelled
+    if (status !== "pending_payment") {
+      return res.status(409).json({ message: "This booking can no longer be cancelled." });
+    }
+
+    await pool.execute(`UPDATE bookings SET status = 'cancelled' WHERE booking_ref = ? AND status = 'pending_payment'`, [ref]);
+    res.json({ message: "Booking cancelled." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to cancel the booking." });
+  }
+});
+
+// Public: status and receipt details of one booking (the success page uses this).
+// The booking reference is hard to guess, and the customer's NAME is never included.
+app.get("/api/bookings/:ref/status", async (req, res) => {
+  try {
+    const { ref } = req.params;
+    if (!BOOKING_REF_PATTERN.test(ref)) return res.status(400).json({ message: "Invalid booking reference." });
+
+    const [rows] = await pool.query(
+      `SELECT status, ends_at, book_covered, book_open, light_covered, light_open, duration_hours, amount
+       FROM bookings WHERE booking_ref = ? LIMIT 1`,
+      [ref]
+    );
+    if (rows.length === 0) return res.status(404).json({ message: "Booking not found." });
+
+    const b = rows[0];
+    res.json({
+      status: b.status,
+      endsAt: b.ends_at,
+      remainingSeconds: getRemainingSeconds(b.ends_at),
+      bookCovered: Boolean(b.book_covered),
+      bookOpen: Boolean(b.book_open),
+      lightCovered: Boolean(b.light_covered),
+      lightOpen: Boolean(b.light_open),
+      durationHours: Number(b.duration_hours),
+      amount: Number(b.amount),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to check the booking." });
+  }
+});
+
+// ===== ERROR HANDLING =====
+
+// Unknown API address
+app.use("/api", (req, res) => res.status(404).json({ message: "Not found." }));
+
+// Anything unexpected (for example, broken JSON) ends up here.
+// The customer sees a short message, the details stay in the server log.
+app.use((err, req, res, next) => {
+  if (err.type === "entity.parse.failed") return res.status(400).json({ message: "Invalid request." });
+  if (err.type === "entity.too.large") return res.status(413).json({ message: "Request too large." });
+  console.error(err);
+  res.status(500).json({ message: "Something went wrong." });
+});
+
+// ===== START SERVER =====
+checkConfig();
+
+initDatabase()
+  .then(() => {
+    const server = app.listen(PORT, () => console.log(`Server running on ${PORT}`));
+
+    // Housekeeping every 30 seconds, so courts free up (and the lights go off)
+    // on time even when nobody has the website open.
+    const sweeper = setInterval(async () => {
+      try {
+        await releaseExpiredCourts();
+        await expireStaleHolds();
+        const now = Date.now() / 1000;
+        for (const [jti, exp] of revokedTokens) if (exp < now) revokedTokens.delete(jti);
+      } catch (err) {
+        console.error("Cleanup failed:", err.message);
+      }
+    }, 30 * 1000);
+
+    // Shut down cleanly on Ctrl+C
+    const shutdown = () => {
+      clearInterval(sweeper);
+      server.close(() => pool.end().then(() => process.exit(0)));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  })
+  .catch((err) => {
+    console.error("Database init failed:", err);
+    process.exit(1);
+  });
