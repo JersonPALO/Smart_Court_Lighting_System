@@ -62,15 +62,13 @@ export default function ProfilePage() {
 
   return (
     <>
-      <h1 className="title">Your profile</h1>
-
       <div className="profile-card">
         <div className="profile-head">
           <span className="profile-initial" aria-hidden="true">
             {initial}
           </span>
           <div>
-            <div className="profile-name">{profile.name}</div>
+            <h1 className="profile-name">{profile.name}</h1>
             <div className="profile-user">@{profile.username}</div>
           </div>
         </div>

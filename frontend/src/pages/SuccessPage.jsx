@@ -121,7 +121,7 @@ export default function SuccessPage() {
   }
 
   return (
-    <div className="narrow">
+    <div className="narrow auth-page">
       <h1 className="title">{heading}</h1>
       <p className="subtitle">{text}</p>
 
@@ -131,9 +131,11 @@ export default function SuccessPage() {
         bookingRef && <p className="ref">Reference {bookingRef}</p>
       )}
 
-      <Link className="btn btn-primary" to="/">
-        {isPaid ? "Book again" : "Back to booking"}
-      </Link>
+      <div className="auth-back">
+        <Link className="btn btn-primary" to="/">
+          {isPaid ? "Book again" : "Back to booking"}
+        </Link>
+      </div>
     </div>
   );
 }

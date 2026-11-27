@@ -163,6 +163,15 @@ h2 {
   text-align: center;
 }
 
+.auth-page .ref {
+  text-align: center;
+}
+
+/* On the success page the button sits right under the receipt */
+.receipt + .auth-back {
+  margin-top: 0;
+}
+
 .ref {
   font-weight: 600;
   letter-spacing: 0.02em;
