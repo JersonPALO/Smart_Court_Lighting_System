@@ -260,6 +260,29 @@ h2 {
   color: #c3ccd6;
 }
 
+/* Two signal lights side by side (one per court) */
+.signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin: 4px 0 28px;
+}
+
+.signals .signal {
+  margin: 0;
+}
+
+.signals-large {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 4px 0 24px;
+}
+
+.signals-large .signal-large {
+  margin: 0;
+}
+
 /* ---------- Layout: courts on the left, booking ticket on the right ---------- */
 .layout {
   display: grid;
@@ -950,6 +973,10 @@ tbody tr:last-child td {
 
 /* ---------- Small screens ---------- */
 @media (max-width: 900px) {
+  .signals-large {
+    grid-template-columns: 1fr;
+  }
+
   .layout {
     grid-template-columns: 1fr;
   }

@@ -147,9 +147,8 @@ export default function AdminDashboardPage() {
   const courtsInUse = Number(data.courts.covered.occupied) + Number(data.courts.open.occupied);
   const needsRefund = history.filter((item) => item.status === "refund_needed");
 
-  // Extra line under the big signal light: which courts are in use
-  const inUse = [data.courts.covered.occupied && "Covered court", data.courts.open.occupied && "Open court"].filter(Boolean);
-  const signalDetail = inUse.length ? `In use: ${inUse.join(" and ")}` : "No active bookings";
+  // Extra line under each big signal light
+  const courtDetail = (court) => (court.occupied ? `In use, booking ${court.bookingRef}` : "No active booking");
 
   return (
     <>
@@ -158,7 +157,21 @@ export default function AdminDashboardPage() {
         <UpdatedAgo at={lastUpdated} failed={loadFailed} />
       </div>
 
-      <StatusLight size="large" active={data.signalActive} label="Main signal light" detail={signalDetail} />
+      {/* One big signal light for each court */}
+      <div className="signals-large">
+        <StatusLight
+          size="large"
+          active={data.courts.covered.occupied}
+          label="Covered court signal light"
+          detail={courtDetail(data.courts.covered)}
+        />
+        <StatusLight
+          size="large"
+          active={data.courts.open.occupied}
+          label="Open court signal light"
+          detail={courtDetail(data.courts.open)}
+        />
+      </div>
 
       {isDemo && (
         <p className="notice">

@@ -165,15 +165,17 @@ export default function HomePage() {
     }
   };
 
-  const mainSignal = courts.covered.occupied || courts.open.occupied;
-
   // ===== PAGE =====
   return (
     <>
       <h1 className="title">Book the court, add the lights.</h1>
       <p className="subtitle">Choose one or both courts, switch on floodlights if you need them, and pay with GCash.</p>
 
-      <StatusLight active={mainSignal} label="Main signal light" />
+      {/* One signal light for each court */}
+      <div className="signals">
+        <StatusLight active={courts.covered.occupied} label="Covered court signal light" />
+        <StatusLight active={courts.open.occupied} label="Open court signal light" />
+      </div>
 
       {loadFailed && (
         <p className="notice" role="alert">
