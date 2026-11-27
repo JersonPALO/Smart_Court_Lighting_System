@@ -4,11 +4,6 @@ import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isUserLoggedIn, setUserToken } from "../api";
 
-// Optional "sample account" box (set in frontend/.env, see .env.example).
-// Delete these two settings to hide the box.
-const SAMPLE_USER = import.meta.env.VITE_ACCOUNT_USER;
-const SAMPLE_PASSWORD = import.meta.env.VITE_ACCOUNT_PASSWORD;
-
 export default function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -75,33 +70,6 @@ export default function LoginPage() {
           </p>
         )}
       </form>
-
-      {/* Sample account for presentations */}
-      {SAMPLE_USER && SAMPLE_PASSWORD && (
-        <aside className="demo-box">
-          <h2>Sample account</h2>
-          <dl>
-            <div>
-              <dt>Username</dt>
-              <dd>{SAMPLE_USER}</dd>
-            </div>
-            <div>
-              <dt>Password</dt>
-              <dd>{SAMPLE_PASSWORD}</dd>
-            </div>
-          </dl>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              setUsername(SAMPLE_USER);
-              setPassword(SAMPLE_PASSWORD);
-            }}
-          >
-            Fill in sample login
-          </button>
-        </aside>
-      )}
     </div>
   );
 }
