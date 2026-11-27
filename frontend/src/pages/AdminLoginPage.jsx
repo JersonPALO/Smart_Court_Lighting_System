@@ -1,6 +1,6 @@
 // ===== ADMIN LOGIN =====
 import { useState } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isLoggedIn, setToken } from "../api";
 
 // Optional demo login shown on this page (set in frontend/.env, see .env.example).
@@ -97,6 +97,12 @@ export default function AdminLoginPage() {
           </button>
         </aside>
       )}
+
+      <div className="auth-back">
+        <Link className="btn btn-secondary" to="/">
+          Go back
+        </Link>
+      </div>
     </div>
   );
 }

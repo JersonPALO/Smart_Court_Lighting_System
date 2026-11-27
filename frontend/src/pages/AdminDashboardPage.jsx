@@ -1,6 +1,6 @@
 // ===== ADMIN DASHBOARD: live status, today's numbers, reset, and booking history =====
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import api, { clearToken } from "../api";
 import StatusLight from "../components/StatusLight";
 import CourtDiagram from "../components/CourtDiagram";
@@ -143,6 +143,7 @@ export default function AdminDashboardPage() {
 
   if (!data) return <p className="subtitle">{loadFailed ? "Cannot load the dashboard." : "Loading dashboard..."}</p>;
 
+  const isDemo = data.role === "demo"; // the demo account is view-only
   const courtsInUse = Number(data.courts.covered.occupied) + Number(data.courts.open.occupied);
   const needsRefund = history.filter((item) => item.status === "refund_needed");
 
@@ -158,6 +159,12 @@ export default function AdminDashboardPage() {
       </div>
 
       <StatusLight size="large" active={data.signalActive} label="Main signal light" detail={signalDetail} />
+
+      {isDemo && (
+        <p className="notice">
+          You are using the demo account. It is view only: customer names are hidden and resetting is turned off.
+        </p>
+      )}
 
       {loadFailed && (
         <p className="notice" role="alert">
@@ -198,20 +205,25 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="actions">
-        {confirmReset ? (
-          <>
-            <button className="btn btn-danger" onClick={resetAll}>
-              Yes, free both courts
+        <Link className="btn btn-secondary" to="/">
+          Go back
+        </Link>
+        {/* Only the real admin can reset the courts */}
+        {!isDemo &&
+          (confirmReset ? (
+            <>
+              <button className="btn btn-danger" onClick={resetAll}>
+                Yes, free both courts
+              </button>
+              <button className="btn btn-secondary" onClick={() => setConfirmReset(false)}>
+                Keep as is
+              </button>
+            </>
+          ) : (
+            <button className="btn btn-outline-danger" onClick={() => setConfirmReset(true)}>
+              Reset courts
             </button>
-            <button className="btn btn-secondary" onClick={() => setConfirmReset(false)}>
-              Keep as is
-            </button>
-          </>
-        ) : (
-          <button className="btn btn-outline-danger" onClick={() => setConfirmReset(true)}>
-            Reset courts
-          </button>
-        )}
+          ))}
         <button className="btn btn-secondary" onClick={logout}>
           Log out
         </button>

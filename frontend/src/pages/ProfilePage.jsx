@@ -97,7 +97,7 @@ export default function ProfilePage() {
 
       <div className="actions">
         <Link className="btn btn-primary" to="/">
-          Book a court
+          Go back
         </Link>
         <button className="btn btn-secondary" onClick={logout}>
           Log out
