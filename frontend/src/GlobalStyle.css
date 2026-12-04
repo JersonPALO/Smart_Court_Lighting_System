@@ -1,30 +1,39 @@
 /* ==========================================================
    Court Lights - global styles
 
-   Look: painted court floors (blue with white lines) and
-   amber floodlights. Red / green is only used for status.
+   Look: a dark theme with amber floodlights.
+   Red / green is only used for status. All colors are
+   the variables at the top, so the theme is easy to change.
    ========================================================== */
 
 @import url("https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap");
 
 /* ---------- Colors, fonts, sizes (change them here) ---------- */
 :root {
-  --ink: #12202f;
-  --ink-soft: #4a5868;
-  --paper: #edf0f3; /* page background */
-  --panel: #ffffff;
-  --line: #d3dae2;
+  /* Dark theme. "ink" is the main TEXT color, so it is light here. */
+  color-scheme: dark; /* dark form controls, scrollbars and autofill */
 
-  --blue: #173f73; /* main buttons */
-  --blue-dark: #102f57;
+  --ink: #e6ebf1; /* main text */
+  --ink-soft: #9fb0c2; /* secondary text */
+  --paper: #0c1621; /* page background */
+  --panel: #152233; /* cards and panels */
+  --deep: #08101a; /* the darkest panels (scoreboard, big signal light, profile header) */
+  --line: #2a3b50;
+  --field: #0f1b2a; /* input boxes */
+  --field-border: #46586d;
+  --on-light: #12202f; /* dark text for the few light labels (the "In use" tag) */
+
+  --blue: #2f6fd0; /* main buttons */
+  --blue-dark: #2559ad;
   --court-covered: #1d5c8e; /* floor of the covered court */
   --court-open: #3a7db5; /* floor of the open court */
   --paint: #f6f4ec; /* white court lines */
   --lamp: #ffc531; /* floodlight amber */
 
-  --go: #1f9d5b;
-  --stop: #d1424a;
-  --focus: #0b63ce;
+  --go: #2fbf71;
+  --stop: #ef5b63;
+  --stop-strong: #c93a43; /* red buttons (white text stays readable) */
+  --focus: #6cb2ff;
 
   --font-body: "Barlow", system-ui, "Segoe UI", Arial, sans-serif;
   --font-display: "Barlow Condensed", "Arial Narrow", "Barlow", system-ui, sans-serif;
@@ -32,6 +41,10 @@
 }
 
 /* ---------- Basics ---------- */
+html {
+  background: var(--paper);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -231,8 +244,8 @@ h2 {
   gap: 26px;
   margin: 4px 0 24px;
   padding: 24px 28px;
-  background: var(--ink);
-  border-color: var(--ink);
+  background: var(--deep);
+  border-color: var(--line);
   border-radius: 0;
   color: #fff;
 }
@@ -384,7 +397,7 @@ h2 {
   margin: 0;
   overflow: hidden;
   aspect-ratio: 16 / 10;
-  background: #cfd7e0;
+  background: var(--deep);
 }
 
 .cd-photo {
@@ -437,7 +450,7 @@ h2 {
   font-weight: 700;
   font-size: 30px;
   line-height: 1.1;
-  color: var(--ink);
+  color: var(--on-light);
 }
 
 /* "Floodlights on" badge in the bottom-left corner */
@@ -494,16 +507,16 @@ h2 {
 .field select {
   width: 100%;
   padding: 11px 12px;
-  border: 1px solid #aeb8c4;
+  border: 1px solid var(--field-border);
   border-radius: var(--radius);
-  background: #fff;
+  background: var(--field);
   color: var(--ink);
   font: inherit;
   font-weight: 400;
 }
 
 .field input::placeholder {
-  color: #7b8794;
+  color: #8396ab;
 }
 
 /* Price breakdown */
@@ -579,9 +592,9 @@ fieldset.field legend {
 .chip {
   min-width: 56px;
   padding: 9px 14px;
-  border: 2px solid #aeb8c4;
+  border: 2px solid var(--field-border);
   border-radius: var(--radius);
-  background: #fff;
+  background: var(--field);
   color: var(--ink);
   font: inherit;
   font-weight: 600;
@@ -623,8 +636,8 @@ fieldset.field select {
 }
 
 .btn:disabled {
-  background: #cfd7e0;
-  color: #3f4b59;
+  background: #243448;
+  color: #93a6ba;
   cursor: not-allowed;
 }
 
@@ -639,7 +652,7 @@ fieldset.field select {
 
 .btn-secondary {
   background: var(--panel);
-  border-color: #aeb8c4;
+  border-color: var(--field-border);
   color: var(--ink);
 }
 
@@ -650,11 +663,11 @@ fieldset.field select {
 .btn-outline-danger {
   background: var(--panel);
   border-color: var(--stop);
-  color: #a3232b;
+  color: #ff8a90;
 }
 
 .btn-danger {
-  background: var(--stop);
+  background: var(--stop-strong);
   color: #fff;
 }
 
@@ -668,25 +681,25 @@ fieldset.field select {
 /* ---------- Messages ---------- */
 .error-text {
   margin: 0;
-  color: #a3232b;
+  color: #ff8a90;
   font-weight: 600;
 }
 
 .success-text {
   margin: 14px 0 0;
-  color: #166534;
+  color: #6fdc9c;
   font-weight: 600;
 }
 
 .notice {
   margin: 0 0 20px;
   padding: 12px 14px;
-  background: #fff7dc;
+  background: rgba(255, 197, 49, 0.12);
   border-left: 4px solid var(--lamp);
 }
 
 .notice-alert {
-  background: #fde8e9;
+  background: rgba(239, 91, 99, 0.14);
   border-left-color: var(--stop);
 }
 
@@ -712,7 +725,7 @@ td {
 }
 
 th {
-  background: #f6f8fa;
+  background: #1b2b3f;
   font-weight: 600;
 }
 
@@ -727,29 +740,29 @@ tbody tr:last-child td {
   border-radius: 999px;
   font-size: 14px;
   font-weight: 600;
-  background: #e8ecf0;
+  background: #243448;
   color: var(--ink);
 }
 
 .badge-paid {
-  background: #d8f1e3;
-  color: #0f5e36;
+  background: rgba(47, 191, 113, 0.18);
+  color: #7fe0ab;
 }
 
 .badge-pending_payment {
-  background: #fff1c2;
-  color: #6b4c00;
+  background: rgba(255, 197, 49, 0.18);
+  color: #ffd35a;
 }
 
 .badge-cancelled,
 .badge-expired {
-  background: #e8ecf0;
-  color: #4a5868;
+  background: #243448;
+  color: var(--ink-soft);
 }
 
 .badge-refund_needed {
-  background: #fbd9db;
-  color: #8a1c23;
+  background: rgba(239, 91, 99, 0.2);
+  color: #ff9ba0;
 }
 
 /* ---------- Receipt (success page) ---------- */
@@ -765,7 +778,7 @@ tbody tr:last-child td {
   display: grid;
   gap: 2px;
   padding: 18px 22px;
-  background: var(--ink);
+  background: var(--deep);
   color: #fff;
 }
 
@@ -880,7 +893,7 @@ tbody tr:last-child td {
 }
 
 .stats > div[data-alert="true"] dd {
-  color: #a3232b;
+  color: #ff8a90;
 }
 
 /* Search and filter above the history table */
@@ -912,8 +925,8 @@ tbody tr:last-child td {
   gap: 10px;
   margin-top: 20px;
   padding: 18px 22px;
-  background: #fff7dc;
-  border: 1px solid #ecd99a;
+  background: rgba(255, 197, 49, 0.1);
+  border: 1px solid rgba(255, 197, 49, 0.35);
   border-left: 6px solid var(--lamp);
 }
 
@@ -960,7 +973,7 @@ tbody tr:last-child td {
   align-items: center;
   gap: 18px;
   padding: 20px 22px;
-  background: var(--ink);
+  background: var(--deep);
   color: #fff;
 }
 
@@ -975,7 +988,7 @@ tbody tr:last-child td {
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 34px;
-  color: var(--ink);
+  color: var(--on-light);
 }
 
 .profile-name {
