@@ -54,7 +54,7 @@ const DEMO_PASSWORD = process.env.DEMO_PASSWORD || "";
 
 const PAYMONGO_SECRET_KEY = process.env.PAYMONGO_SECRET_KEY || "";
 // Webhook secret (starts with "whsk_") from the PayMongo dashboard.
-const PAYMONGO_WEBHOOK_SECRET = process.env.PAYMONGO_WEBHOOK_SECRET || "";
+const PAYMONGO_WEBHOOK_SECRET = (process.env.PAYMONGO_WEBHOOK_SECRET || "").trim();
 // Development shortcut only: lets you test the webhook with curl. Ignored in production.
 const ALLOW_UNSIGNED_WEBHOOK = !IS_PROD && process.env.ALLOW_UNSIGNED_WEBHOOK === "true";
 
@@ -463,16 +463,6 @@ async function getCourtsState({ includeDetails = false } = {}) {
       remainingSeconds: getRemainingSeconds(row.ends_at),
     };
 
-    if (!Buffer.isBuffer(rawBody) || !verifyPayMongoSignature(rawBody, req.get("paymongo-signature"))) {
-      console.log("[webhook-debug]", {
-        secret: PAYMONGO_WEBHOOK_SECRET ? `${PAYMONGO_WEBHOOK_SECRET.slice(0, 8)}... (len=${PAYMONGO_WEBHOOK_SECRET.length})` : "EMPTY",
-        allowUnsigned: ALLOW_UNSIGNED_WEBHOOK,
-        isBuffer: Buffer.isBuffer(rawBody),
-        sigHeader: req.get("paymongo-signature") || "MISSING",
-      });
-      return res.sendStatus(401);
-    }
-
     if (includeDetails) {
       court.occupiedBy = safeDecryptText(row.occupied_by_encrypted);
       court.durationHours = Number(row.duration_hours || 0);
@@ -674,6 +664,12 @@ app.post("/api/paymongo/webhook", express.raw({ type: "*/*", limit: "100kb" }), 
   const rawBody = req.body;
 
   if (!Buffer.isBuffer(rawBody) || !verifyPayMongoSignature(rawBody, req.get("paymongo-signature"))) {
+    console.log("[webhook-debug]", {
+      secret: PAYMONGO_WEBHOOK_SECRET ? `${PAYMONGO_WEBHOOK_SECRET.slice(0, 8)}... (len=${PAYMONGO_WEBHOOK_SECRET.length})` : "EMPTY",
+      allowUnsigned: ALLOW_UNSIGNED_WEBHOOK,
+      isBuffer: Buffer.isBuffer(rawBody),
+      sigHeader: req.get("paymongo-signature") || "MISSING",
+    });
     return res.sendStatus(401);
   }
 
