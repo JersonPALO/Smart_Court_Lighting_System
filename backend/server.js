@@ -19,6 +19,7 @@
 
 // ===== IMPORTS =====
 require("dotenv").config();
+require("dotenv").config({ path: require("path").join(__dirname, ".env"), override: true });
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -461,6 +462,16 @@ async function getCourtsState({ includeDetails = false } = {}) {
       remainingMinutes: getRemainingMinutes(row.ends_at),
       remainingSeconds: getRemainingSeconds(row.ends_at),
     };
+
+    if (!Buffer.isBuffer(rawBody) || !verifyPayMongoSignature(rawBody, req.get("paymongo-signature"))) {
+      console.log("[webhook-debug]", {
+        secret: PAYMONGO_WEBHOOK_SECRET ? `${PAYMONGO_WEBHOOK_SECRET.slice(0, 8)}... (len=${PAYMONGO_WEBHOOK_SECRET.length})` : "EMPTY",
+        allowUnsigned: ALLOW_UNSIGNED_WEBHOOK,
+        isBuffer: Buffer.isBuffer(rawBody),
+        sigHeader: req.get("paymongo-signature") || "MISSING",
+      });
+      return res.sendStatus(401);
+    }
 
     if (includeDetails) {
       court.occupiedBy = safeDecryptText(row.occupied_by_encrypted);
