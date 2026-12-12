@@ -4,8 +4,8 @@
 #include <ArduinoJson.h>
 
 // ===== 1. UPDATE THESE SETTINGS =====
-const char* WIFI_SSID     = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID     = "Tessaisong_2.4G";
+const char* WIFI_PASSWORD = "TBMP1846";
 
 // Replace with your active ngrok URL (keep /api/public/state at the end)
 const char* API_URL       = "https://stung-poking-grafting.ngrok-free.dev/api/public/state";
@@ -31,6 +31,8 @@ void setup() {
   digitalWrite(RELAY_COVERED_LIGHT, RELAY_OFF);
   digitalWrite(RELAY_OPEN_LIGHT, RELAY_OFF);
 
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("Connecting to Wi-Fi");
   while (WiFi.status() != WL_CONNECTED) {
