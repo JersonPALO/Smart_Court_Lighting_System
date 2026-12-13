@@ -647,6 +647,7 @@ async function confirmPayment(ref, paidAmount) {
     }
 
     await conn.commit();
+    await logActivity("paymongo", "payment_confirmed", ref);
   } catch (err) {
     await conn.rollback();
     throw err;
@@ -919,7 +920,6 @@ app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
     await conn.execute(`UPDATE bookings SET status = 'completed' WHERE status = 'paid'`);
     await conn.execute(`UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment'`);
     await conn.commit();
-    await logActivity("paymongo", "payment_confirmed", ref);
     await logActivity("admin", "courts_reset");
     res.json({ message: "Courts reset." });
   } catch (err) {
