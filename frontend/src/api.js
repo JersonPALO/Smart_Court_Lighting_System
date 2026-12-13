@@ -47,7 +47,8 @@ export const isUserLoggedIn = () => tokenIsValid(getUserToken, clearUserToken); 
 // Requests that belong to the customer account use the user token.
 // (Creating a booking also sends it, so the booking is saved to the profile.)
 const usesUserToken = (url = "") =>
-  url.startsWith("/me") || url.startsWith("/account") || url.startsWith("/bookings/create");
+  url.startsWith("/me") || url.startsWith("/account") ||
+  url.startsWith("/bookings/create") || url.startsWith("/bookings/cancel");
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:5000/api",
