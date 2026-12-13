@@ -326,6 +326,17 @@ async function seedAccount() {
   console.log(`[info] Customer account "${ACCOUNT_USERNAME}" created.`);
 }
 
+// Records who did what. A logging error never breaks the request.
+async function logActivity(actor, action, details = "") {
+  try {
+    await pool.execute(`INSERT INTO activity_log (actor, action, details) VALUES (?, ?, ?)`, [
+      String(actor).slice(0, 30), action, String(details).slice(0, 100),
+    ]);
+  } catch (err) {
+    console.error("Activity log failed:", err.message);
+  }
+}
+
 // Create tables (if needed) and the two courts
 async function initDatabase() {
   await pool.execute(`
@@ -401,6 +412,16 @@ async function initDatabase() {
   if (accountColumn.length === 0) {
     await pool.execute(`ALTER TABLE bookings ADD COLUMN account_username VARCHAR(30) NULL, ADD INDEX idx_account (account_username)`);
   }
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      actor VARCHAR(30) NOT NULL,
+      action VARCHAR(50) NOT NULL,
+      details VARCHAR(100) NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
 
   await seedAccount();
 }
