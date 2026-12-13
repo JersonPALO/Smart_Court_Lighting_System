@@ -588,7 +588,7 @@ async function confirmPayment(ref, paidAmount) {
         c.occupied &&
         ((c.court_key === "covered" && booking.book_covered) || (c.court_key === "open" && booking.book_open))
     );
-    const amountMismatch = Number.isFinite(paidAmount) && paidAmount !== Number(booking.amount);
+    const amountMismatch = paidAmount !== Number(booking.amount);
 
     // Money arrived but we cannot give the court: flag it for a manual refund.
     if (courtTaken || amountMismatch) {
