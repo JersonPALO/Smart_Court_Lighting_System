@@ -1032,9 +1032,12 @@ app.post("/api/bookings/cancel", bookingLimiter, requireRole("user"), async (req
       return res.status(409).json({ message: "This booking can no longer be cancelled." });
     }
 
-    await pool.execute(`UPDATE bookings SET status = 'cancelled' WHERE booking_ref = ? AND status = 'pending_payment'`, [ref]);
-    await logActivity(req.auth.sub, "booking_cancelled", ref);
-
+    const [result] = await pool.execute(
+      `UPDATE bookings SET status = 'cancelled' WHERE booking_ref = ? AND status = 'pending_payment'`,
+      [ref]
+    );
+    // Log only the request that really cancelled it
+    if (result.affectedRows === 1) await logActivity(req.auth.sub, "booking_cancelled", ref);
     res.json({ message: "Booking cancelled." });
   } catch (err) {
     console.error(err);
