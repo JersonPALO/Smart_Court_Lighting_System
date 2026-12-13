@@ -664,12 +664,7 @@ app.post("/api/paymongo/webhook", express.raw({ type: "*/*", limit: "100kb" }), 
   const rawBody = req.body;
 
   if (!Buffer.isBuffer(rawBody) || !verifyPayMongoSignature(rawBody, req.get("paymongo-signature"))) {
-    console.log("[webhook-debug]", {
-      secret: PAYMONGO_WEBHOOK_SECRET ? `${PAYMONGO_WEBHOOK_SECRET.slice(0, 8)}... (len=${PAYMONGO_WEBHOOK_SECRET.length})` : "EMPTY",
-      allowUnsigned: ALLOW_UNSIGNED_WEBHOOK,
-      isBuffer: Buffer.isBuffer(rawBody),
-      sigHeader: req.get("paymongo-signature") || "MISSING",
-    });
+    console.warn("[webhook] rejected: bad or missing signature");
     return res.sendStatus(401);
   }
 
