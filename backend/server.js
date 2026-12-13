@@ -618,6 +618,7 @@ async function confirmPayment(ref, paidAmount) {
         [ref]
       );
       await conn.commit();
+      await logActivity("paymongo", "refund_needed", ref);
       console.warn(`[refund needed] ${ref} (courtTaken=${courtTaken}, amountMismatch=${amountMismatch})`);
       return;
     }
@@ -756,8 +757,12 @@ app.post("/api/account/login", loginLimiter, async (req, res) => {
     // Always run bcrypt, even for an unknown username, so timing reveals nothing
     const passwordOk = await bcrypt.compare(password, rows[0]?.password_hash || DUMMY_HASH);
     if (rows.length === 0 || !passwordOk) {
+      await logActivity(username, "login_failed");
+
       return res.status(401).json({ message: "Invalid username or password." });
     }
+
+    await logActivity(rows[0].username, "customer_login");
 
     const token = jwt.sign({ role: "user", sub: rows[0].username }, JWT_SECRET, {
       algorithm: "HS256",
@@ -849,8 +854,12 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
     const passwordOk = await bcrypt.compare(password, hash);
 
     if ((!isAdmin && !isDemo) || !passwordOk) {
+      await logActivity(username, "admin_login_failed");
+
       return res.status(401).json({ message: "Invalid username or password." });
     }
+
+    await logActivity(username, "admin_login");
 
     const token = jwt.sign({ role: isAdmin ? "admin" : "demo" }, JWT_SECRET, {
       algorithm: "HS256",
@@ -910,6 +919,8 @@ app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
     await conn.execute(`UPDATE bookings SET status = 'completed' WHERE status = 'paid'`);
     await conn.execute(`UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment'`);
     await conn.commit();
+    await logActivity("paymongo", "payment_confirmed", ref);
+    await logActivity("admin", "courts_reset");
     res.json({ message: "Courts reset." });
   } catch (err) {
     await conn.rollback();
@@ -978,6 +989,8 @@ app.post("/api/bookings/create", bookingLimiter, requireRole("user"), async (req
       [data.id || null, data.attributes?.reference_number || ref, ref]
     );
 
+    await logActivity(req.auth.sub, "booking_created", ref);
+
     res.json({ bookingRef: ref, paymentUrl: checkoutUrl });
   } catch (err) {
     console.error("Create booking failed:", err.response?.data || err.message);
@@ -1020,6 +1033,8 @@ app.post("/api/bookings/cancel", bookingLimiter, requireRole("user"), async (req
     }
 
     await pool.execute(`UPDATE bookings SET status = 'cancelled' WHERE booking_ref = ? AND status = 'pending_payment'`, [ref]);
+    await logActivity(req.auth.sub, "booking_cancelled", ref);
+
     res.json({ message: "Booking cancelled." });
   } catch (err) {
     console.error(err);
