@@ -978,14 +978,17 @@ app.post("/api/bookings/create", bookingLimiter, requireRole("user"), async (req
 });
 
 // Cancel an UNPAID booking (used by the cancel page after leaving PayMongo)
-app.post("/api/bookings/cancel", bookingLimiter, async (req, res) => {
+app.post("/api/bookings/cancel", bookingLimiter, requireRole("user"), async (req, res) => {
   try {
     const ref = req.body?.bookingRef;
     if (typeof ref !== "string" || !BOOKING_REF_PATTERN.test(ref)) {
       return res.status(400).json({ message: "Invalid booking reference." });
     }
 
-    const [rows] = await pool.query(`SELECT status FROM bookings WHERE booking_ref = ? LIMIT 1`, [ref]);
+    const [rows] = await pool.query(
+      `SELECT status FROM bookings WHERE booking_ref = ? AND account_username = ? LIMIT 1`,
+      [ref, req.auth.sub]
+    );
     if (rows.length === 0) return res.status(404).json({ message: "Booking not found." });
 
     const { status } = rows[0];
