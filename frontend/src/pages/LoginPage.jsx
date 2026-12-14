@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isUserLoggedIn, setUserToken } from "../api";
+import PasswordInput from "../components/PasswordInput";
 
 export default function LoginPage() {
   const [username, setUsername] = useState("");
@@ -49,16 +50,7 @@ export default function LoginPage() {
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
         </label>
 
-        <label className="field">
-          Password
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-          />
-        </label>
+        <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} />
 
         <button className="btn btn-primary" disabled={loading}>
           {loading ? "Logging in..." : "Log in"}

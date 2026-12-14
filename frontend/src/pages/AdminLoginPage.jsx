@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isLoggedIn, setToken } from "../api";
+import PasswordInput from "../components/PasswordInput";
 
 // Optional demo login shown on this page (set in frontend/.env, see .env.example).
 // Remove these two settings to hide the demo box.
@@ -48,16 +49,7 @@ export default function AdminLoginPage() {
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
         </label>
 
-        <label className="field">
-          Password
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-          />
-        </label>
+        <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} />
 
         <button className="btn btn-primary" disabled={loading}>
           {loading ? "Logging in..." : "Log in"}
