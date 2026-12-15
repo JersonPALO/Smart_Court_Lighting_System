@@ -46,6 +46,15 @@ const ACCOUNT_NAME = process.env.ACCOUNT_NAME || "";
 const ACCOUNT_EMAIL = process.env.ACCOUNT_EMAIL || "";
 const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,30}$/;
 
+// The rules for a new password (used when a customer changes their password)
+function passwordProblem(password, username = "") {
+  if (password.length < 8) return "The new password needs at least 8 characters.";
+  if (Buffer.byteLength(password) > 72) return "The new password is too long (72 characters at most).";
+  if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) return "The new password needs at least one letter and one number.";
+  if (username && password.toLowerCase().includes(username.toLowerCase())) return "The new password cannot contain your username.";
+  return "";
+}
+
 // Optional VIEW-ONLY demo account for presentations. It can look at the dashboard
 // but cannot reset anything, and customer names are hidden from it.
 // Leave DEMO_PASSWORD empty to switch the demo account off.
@@ -177,6 +186,41 @@ function decryptText(payload) {
 }
 
 // Decrypt without crashing the request if one row is damaged
+// A fingerprint of an email, so we can find an account by email without storing it readable
+function emailHash(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!clean) return null;
+  return crypto.createHmac("sha256", AES_KEY).update(`email-lookup:${clean}`).digest("hex");
+}
+
+// Sends the password reset link. Without SMTP settings the link is printed in this terminal instead.
+let nodemailer = null;
+try {
+  nodemailer = require("nodemailer");
+} catch {
+  /* optional: install it with "npm install nodemailer" to send real emails */
+}
+
+async function sendResetEmail(to, link) {
+  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+  if (!nodemailer || !SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    console.log(`[reset-link] Email is not set up, so the reset link is shown here instead:\n  ${link}`);
+    return;
+  }
+  const transporter = nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: Number(SMTP_PORT) || 587,
+    secure: Number(SMTP_PORT) === 465,
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
+  });
+  await transporter.sendMail({
+    from: SMTP_FROM || SMTP_USER,
+    to,
+    subject: "Reset your Court Lights password",
+    text: `Use this link to choose a new password (valid for 30 minutes):\n\n${link}\n\nIf you did not ask for this, ignore this email.`,
+  });
+}
+
 function safeDecryptText(value) {
   try {
     return value ? decryptText(value) : "";
@@ -292,6 +336,22 @@ const loginLimiter = rateLimit({
   message: { message: "Too many login attempts. Try again in 15 minutes." },
 });
 
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10, // 10 new accounts per hour per IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many accounts created. Try again later." },
+});
+
+const forgotLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5, // 5 reset requests per 15 minutes per IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many requests. Try again in 15 minutes." },
+});
+
 const bookingLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   limit: 15,
@@ -315,12 +375,13 @@ async function seedAccount() {
   if (existing.length > 0) return;
 
   await pool.execute(
-    `INSERT INTO users (username, password_hash, name_encrypted, email_encrypted) VALUES (?, ?, ?, ?)`,
+    `INSERT INTO users (username, password_hash, name_encrypted, email_encrypted, email_hash) VALUES (?, ?, ?, ?, ?)`,
     [
       ACCOUNT_USERNAME,
       await bcrypt.hash(ACCOUNT_PASSWORD, 12), // hashed, never stored as plain text
       encryptText(ACCOUNT_NAME || ACCOUNT_USERNAME),
       encryptText(ACCOUNT_EMAIL),
+      emailHash(ACCOUNT_EMAIL),
     ]
   );
   console.log(`[info] Customer account "${ACCOUNT_USERNAME}" created.`);
@@ -423,7 +484,47 @@ async function initDatabase() {
     )
   `);
 
+  // Settings kept in the database (the admin's changed password lives here)
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS admin_settings (
+      setting_key VARCHAR(50) PRIMARY KEY,
+      setting_value VARCHAR(255) NOT NULL
+    )
+  `);
+
+  // Accounts can be found by email through a fingerprint (the email itself stays encrypted)
+  try {
+    await pool.execute(`ALTER TABLE users ADD COLUMN email_hash CHAR(64) NULL UNIQUE`);
+  } catch (err) {
+    if (err.code !== "ER_DUP_FIELDNAME") throw err; // the column already exists
+  }
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS password_resets (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(30) NOT NULL,
+      token_hash CHAR(64) NOT NULL,
+      expires_at DATETIME NOT NULL,
+      used TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_token (token_hash)
+    )
+  `);
+
+  // Give older accounts their email fingerprint
+  const [missing] = await pool.query(`SELECT id, email_encrypted FROM users WHERE email_hash IS NULL`);
+  for (const row of missing) {
+    const hash = emailHash(safeDecryptText(row.email_encrypted));
+    if (hash) await pool.execute(`UPDATE users SET email_hash = ? WHERE id = ?`, [hash, row.id]);
+  }
+
   await seedAccount();
+}
+
+// The admin's current password hash: the changed one from the database, or the one from .env
+async function getAdminHash() {
+  const [rows] = await pool.query(`SELECT setting_value FROM admin_settings WHERE setting_key = 'admin_password_hash' LIMIT 1`);
+  return rows[0]?.setting_value || ADMIN_PASSWORD_HASH;
 }
 
 // Free courts whose time is up and mark their bookings completed
@@ -785,6 +886,140 @@ app.post("/api/account/logout", requireRole("user"), (req, res) => {
 });
 
 // The logged-in customer's own details (name and email are decrypted here)
+// ===== CREATE ACCOUNT, FORGOT PASSWORD, RESET PASSWORD (customers) =====
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+app.post("/api/account/register", registerLimiter, async (req, res) => {
+  try {
+    const { name, email, username, password } = req.body || {};
+
+    if ([name, email, username, password].some((v) => typeof v !== "string")) {
+      return res.status(400).json({ message: "Fill in all the fields." });
+    }
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (cleanName.length < 2 || cleanName.length > 60) return res.status(400).json({ message: "Enter your full name (2 to 60 characters)." });
+    if (cleanEmail.length > 100 || !EMAIL_PATTERN.test(cleanEmail)) return res.status(400).json({ message: "Enter a valid email address." });
+    if (!USERNAME_PATTERN.test(username)) return res.status(400).json({ message: "The username needs 3 to 30 letters, numbers, dots, dashes or underscores." });
+    const problem = passwordProblem(password, username);
+    if (problem) return res.status(400).json({ message: problem.replace("The new password", "The password") });
+
+    const [taken] = await pool.query(`SELECT id FROM users WHERE username = ? OR email_hash = ? LIMIT 2`, [username, emailHash(cleanEmail)]);
+    if (taken.length > 0) return res.status(409).json({ message: "That username or email is already used." });
+
+    await pool.execute(
+      `INSERT INTO users (username, password_hash, name_encrypted, email_encrypted, email_hash) VALUES (?, ?, ?, ?, ?)`,
+      [username, await bcrypt.hash(password, 12), encryptText(cleanName), encryptText(cleanEmail), emailHash(cleanEmail)]
+    );
+    await logActivity(username, "account_created");
+
+    // Log the new customer in straight away
+    const token = jwt.sign({ role: "user", sub: username }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+    res.status(201).json({ token });
+  } catch (err) {
+    if (err.code === "ER_DUP_ENTRY") return res.status(409).json({ message: "That username or email is already used." });
+    console.error(err);
+    res.status(500).json({ message: "Could not create the account." });
+  }
+});
+
+// Always the same answer, so nobody can find out which emails have accounts
+app.post("/api/account/forgot", forgotLimiter, async (req, res) => {
+  const reply = { message: "If that email has an account, we sent a link to reset the password. It works for 30 minutes." };
+  try {
+    const { email } = req.body || {};
+    if (typeof email !== "string" || email.length > 100) return res.json(reply);
+
+    const [rows] = await pool.query(`SELECT username, email_encrypted FROM users WHERE email_hash = ? LIMIT 1`, [emailHash(email)]);
+    if (rows.length > 0) {
+      const token = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+
+      await pool.execute(`UPDATE password_resets SET used = 1 WHERE username = ? AND used = 0`, [rows[0].username]); // older links stop working
+      await pool.execute(
+        `INSERT INTO password_resets (username, token_hash, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,
+        [rows[0].username, tokenHash]
+      );
+      await logActivity(rows[0].username, "password_reset_requested");
+      await sendResetEmail(safeDecryptText(rows[0].email_encrypted), `${FRONTEND_URL}/reset-password?token=${token}`);
+    }
+  } catch (err) {
+    console.error(err);
+  }
+  res.json(reply);
+});
+
+app.post("/api/account/reset", loginLimiter, async (req, res) => {
+  try {
+    const { token, newPassword } = req.body || {};
+    if (typeof token !== "string" || typeof newPassword !== "string" || token.length > 100 || newPassword.length > 200) {
+      return res.status(400).json({ message: "This reset link is not valid." });
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const [rows] = await pool.query(
+      `SELECT id, username FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > NOW() LIMIT 1`,
+      [tokenHash]
+    );
+    if (rows.length === 0) return res.status(400).json({ message: "This reset link is not valid or has expired. Ask for a new one." });
+
+    const problem = passwordProblem(newPassword, rows[0].username);
+    if (problem) return res.status(400).json({ message: problem });
+
+    // Use the link only once, even if two requests arrive together
+    const [used] = await pool.execute(`UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0`, [rows[0].id]);
+    if (used.affectedRows !== 1) return res.status(400).json({ message: "This reset link is not valid or has expired. Ask for a new one." });
+
+    await pool.execute(`UPDATE users SET password_hash = ? WHERE username = ?`, [await bcrypt.hash(newPassword, 12), rows[0].username]);
+    await logActivity(rows[0].username, "password_reset");
+
+    res.json({ message: "Password reset. Please log in." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not reset the password." });
+  }
+});
+
+// Customer changes their own password (needs the current password)
+app.post("/api/account/password", loginLimiter, requireRole("user"), async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+
+    if (typeof currentPassword !== "string" || typeof newPassword !== "string" || !currentPassword || !newPassword || currentPassword.length > 200 || newPassword.length > 200) {
+      return res.status(400).json({ message: "Fill in all the fields." });
+    }
+
+    const [rows] = await pool.query(`SELECT password_hash FROM users WHERE username = ? LIMIT 1`, [req.auth.sub]);
+    if (rows.length === 0) return res.status(404).json({ message: "Account not found." });
+
+    // A wrong current password is a 400, not a 401, so the website does not log the person out
+    if (!(await bcrypt.compare(currentPassword, rows[0].password_hash))) {
+      await logActivity(req.auth.sub, "password_change_failed");
+      return res.status(400).json({ message: "Your current password is incorrect." });
+    }
+
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ message: "The new password must be different from the current one." });
+    }
+    const problem = passwordProblem(newPassword, req.auth.sub);
+    if (problem) return res.status(400).json({ message: problem });
+
+    await pool.execute(`UPDATE users SET password_hash = ? WHERE username = ?`, [await bcrypt.hash(newPassword, 12), req.auth.sub]);
+    revokedTokens.set(req.auth.jti, req.auth.exp); // this login stops working: log in again
+    await logActivity(req.auth.sub, "password_changed");
+
+    res.json({ message: "Password changed. Please log in again." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not change the password." });
+  }
+});
+
 app.get("/api/me", requireRole("user"), async (req, res) => {
   try {
     const [rows] = await pool.query(
@@ -851,7 +1086,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
     const isDemo = !isAdmin && Boolean(DEMO_PASSWORD_HASH) && safeEqual(username, DEMO_USER);
 
     // Always run bcrypt, even for a wrong username, so timing reveals nothing
-    const hash = isAdmin ? ADMIN_PASSWORD_HASH || DUMMY_HASH : isDemo ? DEMO_PASSWORD_HASH : DUMMY_HASH;
+    const hash = isAdmin ? (await getAdminHash()) || DUMMY_HASH : isDemo ? DEMO_PASSWORD_HASH : DUMMY_HASH;
     const passwordOk = await bcrypt.compare(password, hash);
 
     if ((!isAdmin && !isDemo) || !passwordOk) {
@@ -882,6 +1117,42 @@ app.post("/api/auth/logout", requireRole("admin", "demo"), (req, res) => {
 });
 
 // Admin: dashboard data (includes names and the full booking history)
+// Admin changes their own password (needs the current password)
+app.post("/api/admin/password", loginLimiter, requireRole("admin"), async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+
+    if (typeof currentPassword !== "string" || typeof newPassword !== "string" || !currentPassword || !newPassword || currentPassword.length > 200 || newPassword.length > 200) {
+      return res.status(400).json({ message: "Fill in all the fields." });
+    }
+
+    // A wrong current password is a 400, not a 401, so the website does not log the admin out
+    if (!(await bcrypt.compare(currentPassword, (await getAdminHash()) || DUMMY_HASH))) {
+      await logActivity(ADMIN_USER, "admin_password_change_failed");
+      return res.status(400).json({ message: "Your current password is incorrect." });
+    }
+
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ message: "The new password must be different from the current one." });
+    }
+    const problem = passwordProblem(newPassword, ADMIN_USER);
+    if (problem) return res.status(400).json({ message: problem });
+
+    await pool.execute(
+      `INSERT INTO admin_settings (setting_key, setting_value) VALUES ('admin_password_hash', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [await bcrypt.hash(newPassword, 12)]
+    );
+    revokedTokens.set(req.admin.jti, req.admin.exp); // this login stops working: log in again
+    await logActivity(ADMIN_USER, "admin_password_changed");
+
+    res.json({ message: "Password changed. Please log in again." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not change the password." });
+  }
+});
+
 app.get("/api/admin/dashboard", requireRole("admin", "demo"), async (req, res) => {
   try {
     const courts = await getCourtsState({ includeDetails: true });

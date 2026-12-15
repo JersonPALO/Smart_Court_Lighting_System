@@ -97,6 +97,9 @@ export default function ProfilePage() {
         <Link className="btn btn-primary" to="/">
           Go back
         </Link>
+        <Link className="btn btn-secondary" to="/change-password">
+          Change password
+        </Link>
         <button className="btn btn-secondary" onClick={logout}>
           Log out
         </button>

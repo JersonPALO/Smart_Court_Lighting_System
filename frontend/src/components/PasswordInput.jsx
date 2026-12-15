@@ -1,20 +1,20 @@
 // A password field with an eye button that shows or hides what was typed
 import { useId, useState } from "react";
 
-export default function PasswordInput({ value, onChange }) {
+export default function PasswordInput({ value, onChange, label = "Password", autoComplete = "current-password" }) {
   const [visible, setVisible] = useState(false);
   const id = useId();
 
   return (
     <div className="field">
-      <label htmlFor={id}>Password</label>
+      <label htmlFor={id}>{label}</label>
       <div style={{ position: "relative" }}>
         <input
           id={id}
           type={visible ? "text" : "password"}
           value={value}
           onChange={onChange}
-          autoComplete="current-password"
+          autoComplete={autoComplete}
           autoCapitalize="none"
           spellCheck={false}
           style={{ paddingRight: 48 }}

@@ -42,6 +42,7 @@ export default function AdminLoginPage() {
       <h1 className="title">Admin login</h1>
 
       {params.get("expired") && <p className="notice">Your session ended. Log in again to continue.</p>}
+      {params.get("changed") && <p className="notice">Password changed. Log in with your new password.</p>}
 
       <form className="ticket" onSubmit={login}>
         <label className="field">

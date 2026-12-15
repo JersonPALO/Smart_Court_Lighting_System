@@ -1,7 +1,7 @@
 // ===== LOGIN PAGE: the customer logs in to see their profile and bookings =====
 // (The admin has a separate login at /admin.)
 import { useState } from "react";
-import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import api, { isUserLoggedIn, setUserToken } from "../api";
 import PasswordInput from "../components/PasswordInput";
 
@@ -44,6 +44,8 @@ export default function LoginPage() {
 
       {params.get("expired") && <p className="notice">Your session ended. Log in again to continue.</p>}
 
+      {params.get("changed") && <p className="notice">Password changed. Log in with your new password.</p>}
+
       <form className="ticket" onSubmit={login}>
         <label className="field">
           Username
@@ -62,6 +64,12 @@ export default function LoginPage() {
           </p>
         )}
       </form>
+
+      {/* Outside the box: forgot password on the left, create account on the right */}
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 14 }}>
+        <Link to="/forgot-password">Forgot password?</Link>
+        <Link to="/register">Create account</Link>
+      </div>
     </div>
   );
 }

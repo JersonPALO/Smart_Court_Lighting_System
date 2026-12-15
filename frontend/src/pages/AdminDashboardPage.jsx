@@ -237,6 +237,11 @@ export default function AdminDashboardPage() {
               Reset courts
             </button>
           ))}
+        {!isDemo && (
+          <Link className="btn btn-secondary" to="/admin/change-password">
+            Change password
+          </Link>
+        )}
         <button className="btn btn-secondary" onClick={logout}>
           Log out
         </button>
