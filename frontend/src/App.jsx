@@ -6,6 +6,9 @@ import HomePage from "./pages/HomePage";
 import LoginPage from "./pages/LoginPage";
 import ProfilePage from "./pages/ProfilePage";
 import ChangePasswordPage from "./pages/ChangePasswordPage";
+import EditProfilePage from "./pages/EditProfilePage";
+import AdminProfilePage from "./pages/AdminProfilePage";
+import AdminEditProfilePage from "./pages/AdminEditProfilePage";
 import RegisterPage from "./pages/RegisterPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
@@ -35,11 +38,21 @@ export default function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/admin/forgot-password" element={<ForgotPasswordPage area="admin" />} />
+          <Route path="/admin/reset-password" element={<ResetPasswordPage area="admin" />} />
           <Route
             path="/profile"
             element={
               <ProtectedRoute area="user">
                 <ProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/edit-profile"
+            element={
+              <ProtectedRoute area="user">
+                <EditProfilePage />
               </ProtectedRoute>
             }
           />
@@ -53,6 +66,22 @@ export default function App() {
           />
           {/* Admin */}
           <Route path="/admin" element={<AdminLoginPage />} />
+          <Route
+            path="/admin/profile"
+            element={
+              <ProtectedRoute>
+                <AdminProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/edit-profile"
+            element={
+              <ProtectedRoute>
+                <AdminEditProfilePage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/admin/change-password"
             element={

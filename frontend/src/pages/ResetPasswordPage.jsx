@@ -4,7 +4,9 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api";
 import PasswordInput from "../components/PasswordInput";
 
-export default function ResetPasswordPage() {
+// area="admin" resets the admin password
+export default function ResetPasswordPage({ area = "user" }) {
+  const admin = area === "admin";
   const [params] = useSearchParams();
   const token = params.get("token") || "";
   const [next, setNext] = useState("");
@@ -25,8 +27,8 @@ export default function ResetPasswordPage() {
 
     setLoading(true);
     try {
-      await api.post("/account/reset", { token, newPassword: next });
-      navigate("/login?changed=1", { replace: true });
+      await api.post(admin ? "/admin/reset" : "/account/reset", { token, newPassword: next });
+      navigate(admin ? "/admin?changed=1" : "/login?changed=1", { replace: true });
     } catch (err) {
       setLoading(false);
       setError(err?.response?.data?.message || "Cannot reach the server. Try again.");
@@ -38,7 +40,7 @@ export default function ResetPasswordPage() {
       <div className="narrow auth-page">
         <h1 className="title">Reset password</h1>
         <p className="notice notice-alert">This reset link is not valid.</p>
-        <Link to="/forgot-password">Ask for a new link</Link>
+        <Link to={admin ? "/admin/forgot-password" : "/forgot-password"}>Ask for a new link</Link>
       </div>
     );
   }

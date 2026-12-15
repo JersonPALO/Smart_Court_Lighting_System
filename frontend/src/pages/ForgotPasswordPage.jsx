@@ -3,7 +3,9 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
 
-export default function ForgotPasswordPage() {
+// area="admin" sends the link to the admin email instead
+export default function ForgotPasswordPage({ area = "user" }) {
+  const admin = area === "admin";
   const [email, setEmail] = useState("");
   const [done, setDone] = useState("");
   const [error, setError] = useState("");
@@ -16,7 +18,7 @@ export default function ForgotPasswordPage() {
     setLoading(true);
 
     try {
-      const res = await api.post("/account/forgot", { email });
+      const res = await api.post(admin ? "/admin/forgot" : "/account/forgot", { email });
       setDone(res.data.message);
     } catch (err) {
       setError(err?.response?.data?.message || "Cannot reach the server. Try again.");
@@ -28,7 +30,11 @@ export default function ForgotPasswordPage() {
   return (
     <div className="narrow auth-page">
       <h1 className="title">Forgot password</h1>
-      <p className="subtitle">Enter the email of your account and we will send you a link to choose a new password.</p>
+      <p className="subtitle">
+        {admin
+          ? "Enter the email saved in the admin profile and we will send you a link to choose a new password."
+          : "Enter the email of your account and we will send you a link to choose a new password."}
+      </p>
 
       {done ? (
         <p className="notice">{done}</p>
@@ -52,7 +58,7 @@ export default function ForgotPasswordPage() {
       )}
 
       <p style={{ marginTop: 16 }}>
-        <Link to="/login">Back to log in</Link>
+        <Link to={admin ? "/admin" : "/login"}>Back to log in</Link>
       </p>
     </div>
   );

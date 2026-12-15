@@ -1,7 +1,6 @@
 // ===== ADMIN DASHBOARD: live status, today's numbers, reset, and booking history =====
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import api, { clearToken } from "../api";
+import api from "../api";
 import StatusLight from "../components/StatusLight";
 import CourtDiagram from "../components/CourtDiagram";
 
@@ -15,6 +14,7 @@ const STATUS_LABELS = {
   cancelled: "Cancelled",
   expired: "Expired",
   refund_needed: "Refund needed",
+  refunded: "Refunded",
 };
 
 const formatDate = (value) =>
@@ -68,7 +68,6 @@ export default function AdminDashboardPage() {
   const [confirmReset, setConfirmReset] = useState(false); // two-step reset button
   const [query, setQuery] = useState(""); // history search box
   const [statusFilter, setStatusFilter] = useState("all"); // history status filter
-  const navigate = useNavigate();
 
   // Get fresh data from the server
   const load = useCallback(async () => {
@@ -129,15 +128,14 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // Log out on the server (the token stops working) and in this browser
-  const logout = async () => {
+  // The admin refunded this booking in PayMongo, so remove the notice
+  const removeRefund = async (bookingRef) => {
     try {
-      await api.post("/auth/logout");
-    } catch (err) {
-      console.error(err);
-    } finally {
-      clearToken();
-      navigate("/admin");
+      await api.post("/admin/refunds/clear", { bookingRef });
+      setMessage(`Refund notice for ${bookingRef} removed.`);
+      load();
+    } catch {
+      setMessage("Could not remove the notice. Try again.");
     }
   };
 
@@ -186,10 +184,30 @@ export default function AdminDashboardPage() {
       )}
 
       {needsRefund.length > 0 && (
-        <p className="notice notice-alert" role="alert">
-          {needsRefund.length} booking{needsRefund.length > 1 ? "s were" : " was"} paid but the court was already taken.
-          Refund it in the PayMongo dashboard: {needsRefund.map((item) => item.bookingRef).join(", ")}.
-        </p>
+        <div className="notice notice-alert" role="alert">
+          <p>
+            {needsRefund.length} booking{needsRefund.length > 1 ? "s were" : " was"} paid but the court was already taken.
+            Refund {needsRefund.length > 1 ? "each one" : "it"} in the PayMongo dashboard
+            {isDemo ? "." : ", then remove it here."}
+          </p>
+          <ul style={{ listStyle: "none", margin: "10px 0 0", padding: 0 }}>
+            {needsRefund.map((item) => (
+              <li key={item.bookingRef} style={{ display: "flex", alignItems: "center", gap: 12, margin: "6px 0" }}>
+                <span>{item.bookingRef}</span>
+                {!isDemo && (
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: "4px 14px", minHeight: 0 }}
+                    onClick={() => removeRefund(item.bookingRef)}
+                    aria-label={`Remove the refund notice for ${item.bookingRef}`}
+                  >
+                    Remove
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {/* Today's numbers */}
@@ -218,9 +236,6 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="actions">
-        <Link className="btn btn-secondary" to="/">
-          Go back
-        </Link>
         {/* Only the real admin can reset the courts */}
         {!isDemo &&
           (confirmReset ? (
@@ -237,14 +252,6 @@ export default function AdminDashboardPage() {
               Reset courts
             </button>
           ))}
-        {!isDemo && (
-          <Link className="btn btn-secondary" to="/admin/change-password">
-            Change password
-          </Link>
-        )}
-        <button className="btn btn-secondary" onClick={logout}>
-          Log out
-        </button>
       </div>
 
       {message && <p className="success-text">{message}</p>}

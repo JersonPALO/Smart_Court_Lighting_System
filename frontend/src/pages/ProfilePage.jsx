@@ -13,6 +13,7 @@ const STATUS_LABELS = {
   cancelled: "Cancelled",
   expired: "Expired",
   refund_needed: "Refund needed",
+  refunded: "Refunded",
 };
 
 const formatDate = (value) =>
@@ -99,6 +100,9 @@ export default function ProfilePage() {
         </Link>
         <Link className="btn btn-secondary" to="/change-password">
           Change password
+        </Link>
+        <Link className="btn btn-secondary" to="/edit-profile">
+          Edit
         </Link>
         <button className="btn btn-secondary" onClick={logout}>
           Log out

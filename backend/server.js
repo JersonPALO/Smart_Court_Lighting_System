@@ -423,8 +423,9 @@ async function initDatabase() {
   //   cancelled       - customer cancelled before paying
   //   expired         - customer never paid within HOLD_MINUTES
   //   refund_needed   - customer paid but the court was already taken (admin must refund)
+  //   refunded        - the admin refunded it and removed the notice
   const statusEnum =
-    "ENUM('pending_payment','paid','completed','cancelled','expired','refund_needed') NOT NULL DEFAULT 'pending_payment'";
+    "ENUM('pending_payment','paid','completed','cancelled','expired','refund_needed','refunded') NOT NULL DEFAULT 'pending_payment'";
 
   await pool.execute(`
     CREATE TABLE IF NOT EXISTS bookings (
@@ -488,9 +489,10 @@ async function initDatabase() {
   await pool.execute(`
     CREATE TABLE IF NOT EXISTS admin_settings (
       setting_key VARCHAR(50) PRIMARY KEY,
-      setting_value VARCHAR(255) NOT NULL
+      setting_value TEXT NOT NULL
     )
   `);
+  await pool.execute(`ALTER TABLE admin_settings MODIFY setting_value TEXT NOT NULL`); // older tables had a shorter column
 
   // Accounts can be found by email through a fingerprint (the email itself stays encrypted)
   try {
@@ -522,9 +524,19 @@ async function initDatabase() {
 }
 
 // The admin's current password hash: the changed one from the database, or the one from .env
+async function getAdminSettings() {
+  const [rows] = await pool.query(`SELECT setting_key, setting_value FROM admin_settings`);
+  const saved = Object.fromEntries(rows.map((row) => [row.setting_key, row.setting_value]));
+  return {
+    username: saved.admin_username || ADMIN_USER,
+    title: saved.admin_title || "Administrator",
+    email: saved.admin_email_encrypted ? safeDecryptText(saved.admin_email_encrypted) : "",
+    hash: saved.admin_password_hash || ADMIN_PASSWORD_HASH,
+  };
+}
+
 async function getAdminHash() {
-  const [rows] = await pool.query(`SELECT setting_value FROM admin_settings WHERE setting_key = 'admin_password_hash' LIMIT 1`);
-  return rows[0]?.setting_value || ADMIN_PASSWORD_HASH;
+  return (await getAdminSettings()).hash;
 }
 
 // Free courts whose time is up and mark their bookings completed
@@ -963,7 +975,7 @@ app.post("/api/account/reset", loginLimiter, async (req, res) => {
 
     const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
     const [rows] = await pool.query(
-      `SELECT id, username FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > NOW() LIMIT 1`,
+      `SELECT id, username FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > NOW() AND username <> '@admin' LIMIT 1`,
       [tokenHash]
     );
     if (rows.length === 0) return res.status(400).json({ message: "This reset link is not valid or has expired. Ask for a new one." });
@@ -982,6 +994,66 @@ app.post("/api/account/reset", loginLimiter, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Could not reset the password." });
+  }
+});
+
+// Customer edits their full name, email and username (needs the current password)
+app.post("/api/account/profile", loginLimiter, requireRole("user"), async (req, res) => {
+  let conn;
+  try {
+    const { name, email, username, currentPassword } = req.body || {};
+
+    if ([name, email, username, currentPassword].some((v) => typeof v !== "string") || !currentPassword || currentPassword.length > 200) {
+      return res.status(400).json({ message: "Fill in all the fields." });
+    }
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    const [rows] = await pool.query(`SELECT id, username, password_hash FROM users WHERE username = ? LIMIT 1`, [req.auth.sub]);
+    if (rows.length === 0) return res.status(404).json({ message: "Account not found." });
+    const me = rows[0];
+
+    // A wrong current password is a 400, not a 401, so the website does not log the person out
+    if (!(await bcrypt.compare(currentPassword, me.password_hash))) {
+      await logActivity(me.username, "profile_edit_failed");
+      return res.status(400).json({ message: "Your current password is incorrect." });
+    }
+
+    if (cleanName.length < 2 || cleanName.length > 60) return res.status(400).json({ message: "Enter your full name (2 to 60 characters)." });
+    if (cleanEmail.length > 100 || !EMAIL_PATTERN.test(cleanEmail)) return res.status(400).json({ message: "Enter a valid email address." });
+    if (!USERNAME_PATTERN.test(username)) return res.status(400).json({ message: "The username needs 3 to 30 letters, numbers, dots, dashes or underscores." });
+
+    const [taken] = await pool.query(`SELECT id FROM users WHERE id <> ? AND (username = ? OR email_hash = ?) LIMIT 1`, [me.id, username, emailHash(cleanEmail)]);
+    if (taken.length > 0) return res.status(409).json({ message: "That username or email is already used." });
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    await conn.execute(`UPDATE users SET username = ?, name_encrypted = ?, email_encrypted = ?, email_hash = ? WHERE id = ?`, [
+      username, encryptText(cleanName), encryptText(cleanEmail), emailHash(cleanEmail), me.id,
+    ]);
+    if (username !== me.username) {
+      // The bookings and any waiting reset links follow the new username
+      await conn.execute(`UPDATE bookings SET account_username = ? WHERE account_username = ?`, [username, me.username]);
+      await conn.execute(`UPDATE password_resets SET used = 1 WHERE username = ?`, [me.username]);
+    }
+    await conn.commit();
+
+    // The old login carries the old username, so it is replaced by a new one
+    revokedTokens.set(req.auth.jti, req.auth.exp);
+    await logActivity(username, "profile_updated", username !== me.username ? `was ${me.username}` : "");
+    const token = jwt.sign({ role: "user", sub: username }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+    res.json({ token });
+  } catch (err) {
+    if (conn) await conn.rollback().catch(() => {});
+    if (err.code === "ER_DUP_ENTRY") return res.status(409).json({ message: "That username or email is already used." });
+    console.error(err);
+    res.status(500).json({ message: "Could not update the profile." });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -1082,11 +1154,12 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
     }
 
     // Which account is this? The admin account always wins if both names are the same.
-    const isAdmin = safeEqual(username, ADMIN_USER);
+    const admin = await getAdminSettings();
+    const isAdmin = safeEqual(username, admin.username);
     const isDemo = !isAdmin && Boolean(DEMO_PASSWORD_HASH) && safeEqual(username, DEMO_USER);
 
     // Always run bcrypt, even for a wrong username, so timing reveals nothing
-    const hash = isAdmin ? (await getAdminHash()) || DUMMY_HASH : isDemo ? DEMO_PASSWORD_HASH : DUMMY_HASH;
+    const hash = isAdmin ? admin.hash || DUMMY_HASH : isDemo ? DEMO_PASSWORD_HASH : DUMMY_HASH;
     const passwordOk = await bcrypt.compare(password, hash);
 
     if ((!isAdmin && !isDemo) || !passwordOk) {
@@ -1127,15 +1200,16 @@ app.post("/api/admin/password", loginLimiter, requireRole("admin"), async (req, 
     }
 
     // A wrong current password is a 400, not a 401, so the website does not log the admin out
-    if (!(await bcrypt.compare(currentPassword, (await getAdminHash()) || DUMMY_HASH))) {
-      await logActivity(ADMIN_USER, "admin_password_change_failed");
+    const admin = await getAdminSettings();
+    if (!(await bcrypt.compare(currentPassword, admin.hash || DUMMY_HASH))) {
+      await logActivity(admin.username, "admin_password_change_failed");
       return res.status(400).json({ message: "Your current password is incorrect." });
     }
 
     if (newPassword === currentPassword) {
       return res.status(400).json({ message: "The new password must be different from the current one." });
     }
-    const problem = passwordProblem(newPassword, ADMIN_USER);
+    const problem = passwordProblem(newPassword, admin.username);
     if (problem) return res.status(400).json({ message: problem });
 
     await pool.execute(
@@ -1144,7 +1218,7 @@ app.post("/api/admin/password", loginLimiter, requireRole("admin"), async (req, 
       [await bcrypt.hash(newPassword, 12)]
     );
     revokedTokens.set(req.admin.jti, req.admin.exp); // this login stops working: log in again
-    await logActivity(ADMIN_USER, "admin_password_changed");
+    await logActivity(admin.username, "admin_password_changed");
 
     res.json({ message: "Password changed. Please log in again." });
   } catch (err) {
@@ -1179,6 +1253,152 @@ app.get("/api/admin/dashboard", requireRole("admin", "demo"), async (req, res) =
 
 // Admin only (the view-only demo account is refused): free both courts.
 // Bookings are NOT deleted any more, so payment records stay for auditing.
+// ===== FORGOT / RESET PASSWORD (admin) =====
+// The link goes to the email saved in the admin profile. Reset links of the admin are
+// saved with the name "@admin", which no customer can have, so the two never mix.
+app.post("/api/admin/forgot", forgotLimiter, async (req, res) => {
+  const reply = { message: "If that is the admin email, we sent a link to reset the password. It works for 30 minutes." };
+  try {
+    const { email } = req.body || {};
+    if (typeof email !== "string" || email.length > 100) return res.json(reply);
+
+    const [rows] = await pool.query(`SELECT setting_value FROM admin_settings WHERE setting_key = 'admin_email_hash' LIMIT 1`);
+    if (rows.length > 0 && safeEqual(rows[0].setting_value, emailHash(email) || "")) {
+      const admin = await getAdminSettings();
+      const token = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+
+      await pool.execute(`UPDATE password_resets SET used = 1 WHERE username = '@admin' AND used = 0`); // older links stop working
+      await pool.execute(
+        `INSERT INTO password_resets (username, token_hash, expires_at) VALUES ('@admin', ?, DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,
+        [tokenHash]
+      );
+      await logActivity(admin.username, "admin_reset_requested");
+      await sendResetEmail(admin.email, `${FRONTEND_URL}/admin/reset-password?token=${token}`);
+    }
+  } catch (err) {
+    console.error(err);
+  }
+  res.json(reply);
+});
+
+app.post("/api/admin/reset", loginLimiter, async (req, res) => {
+  try {
+    const { token, newPassword } = req.body || {};
+    if (typeof token !== "string" || typeof newPassword !== "string" || token.length > 100 || newPassword.length > 200) {
+      return res.status(400).json({ message: "This reset link is not valid." });
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const [rows] = await pool.query(
+      `SELECT id FROM password_resets WHERE token_hash = ? AND username = '@admin' AND used = 0 AND expires_at > NOW() LIMIT 1`,
+      [tokenHash]
+    );
+    if (rows.length === 0) return res.status(400).json({ message: "This reset link is not valid or has expired. Ask for a new one." });
+
+    const admin = await getAdminSettings();
+    const problem = passwordProblem(newPassword, admin.username);
+    if (problem) return res.status(400).json({ message: problem });
+
+    // Use the link only once, even if two requests arrive together
+    const [used] = await pool.execute(`UPDATE password_resets SET used = 1 WHERE id = ? AND used = 0`, [rows[0].id]);
+    if (used.affectedRows !== 1) return res.status(400).json({ message: "This reset link is not valid or has expired. Ask for a new one." });
+
+    await pool.execute(
+      `INSERT INTO admin_settings (setting_key, setting_value) VALUES ('admin_password_hash', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [await bcrypt.hash(newPassword, 12)]
+    );
+    await logActivity(admin.username, "admin_password_reset");
+
+    res.json({ message: "Password reset. Please log in." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not reset the password." });
+  }
+});
+
+// The admin's profile page: who is logged in, their email, and when they last logged in
+app.get("/api/admin/profile", requireRole("admin", "demo"), async (req, res) => {
+  try {
+    if (req.admin.role === "demo") {
+      return res.json({ username: DEMO_USER, role: "demo", title: "Demo account", email: "", lastLogin: null, passwordChangedAt: null });
+    }
+
+    const admin = await getAdminSettings();
+    // The newest "admin_login" is this login, so the one before it is the last visit
+    const [logins] = await pool.query(`SELECT created_at FROM activity_log WHERE action = 'admin_login' ORDER BY id DESC LIMIT 1 OFFSET 1`);
+    const [changes] = await pool.query(`SELECT created_at FROM activity_log WHERE action = 'admin_password_changed' ORDER BY id DESC LIMIT 1`);
+
+    res.json({
+      username: admin.username,
+      role: "admin",
+      title: admin.title,
+      email: admin.email,
+      lastLogin: logins[0]?.created_at || null,
+      passwordChangedAt: changes[0]?.created_at || null,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load the profile." });
+  }
+});
+
+// The admin edits their username, role title and email (needs the current password).
+// The "role title" is only the label on the profile: what the admin can do never changes.
+app.post("/api/admin/profile", loginLimiter, requireRole("admin"), async (req, res) => {
+  try {
+    const { username, title, email, currentPassword } = req.body || {};
+
+    if ([username, title, email, currentPassword].some((v) => typeof v !== "string") || !currentPassword || currentPassword.length > 200) {
+      return res.status(400).json({ message: "Fill in all the fields." });
+    }
+    const cleanTitle = title.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    const admin = await getAdminSettings();
+    // A wrong current password is a 400, not a 401, so the website does not log the admin out
+    if (!(await bcrypt.compare(currentPassword, admin.hash || DUMMY_HASH))) {
+      await logActivity(admin.username, "admin_profile_edit_failed");
+      return res.status(400).json({ message: "Your current password is incorrect." });
+    }
+
+    if (!USERNAME_PATTERN.test(username)) return res.status(400).json({ message: "The username needs 3 to 30 letters, numbers, dots, dashes or underscores." });
+    if (safeEqual(username.toLowerCase(), DEMO_USER.toLowerCase())) return res.status(400).json({ message: "That username is reserved." });
+    if (!/^[\p{L}\p{N} .,'&-]{2,40}$/u.test(cleanTitle)) return res.status(400).json({ message: "The role needs 2 to 40 letters or numbers." });
+    if (cleanEmail.length > 100 || !EMAIL_PATTERN.test(cleanEmail)) return res.status(400).json({ message: "Enter a valid email address." });
+
+    await pool.execute(
+      `INSERT INTO admin_settings (setting_key, setting_value) VALUES ('admin_username', ?), ('admin_title', ?), ('admin_email_encrypted', ?), ('admin_email_hash', ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [username, cleanTitle, encryptText(cleanEmail), emailHash(cleanEmail)]
+    );
+    await logActivity(username, "admin_profile_updated");
+
+    res.json({ message: "Profile updated." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not update the profile." });
+  }
+});
+
+// The admin refunded a booking in PayMongo, so the notice can be removed
+app.post("/api/admin/refunds/clear", requireRole("admin"), async (req, res) => {
+  try {
+    const ref = String(req.body?.bookingRef || "");
+    if (!BOOKING_REF_PATTERN.test(ref)) return res.status(400).json({ message: "Invalid booking reference." });
+
+    const [result] = await pool.execute(`UPDATE bookings SET status = 'refunded' WHERE booking_ref = ? AND status = 'refund_needed'`, [ref]);
+    if (result.affectedRows !== 1) return res.status(404).json({ message: "No refund is waiting for that booking." });
+
+    await logActivity((await getAdminSettings()).username, "refund_removed", ref);
+    res.json({ message: "Refund notice removed." });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Could not remove the refund notice." });
+  }
+});
+
 app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
   const conn = await pool.getConnection();
   try {

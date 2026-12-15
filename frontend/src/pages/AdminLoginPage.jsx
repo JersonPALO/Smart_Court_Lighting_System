@@ -63,6 +63,10 @@ export default function AdminLoginPage() {
         )}
       </form>
 
+      <p style={{ textAlign: "center", margin: "16px 0 0" }}>
+        <Link to="/admin/forgot-password">Forgot password?</Link>
+      </p>
+
       {/* Demo account: a view-only login for presentations */}
       {DEMO_USER && DEMO_PASSWORD && (
         <aside className="demo-box">
