@@ -94,12 +94,6 @@ export default function AdminLoginPage() {
           </button>
         </aside>
       )}
-
-      <div className="auth-back">
-        <Link className="btn btn-secondary" to="/">
-          Go back
-        </Link>
-      </div>
     </div>
   );
 }

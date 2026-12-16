@@ -40,9 +40,84 @@
   --radius: 6px;
 }
 
+/* ---------- Keyframe animations ---------- */
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes beacon-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 4px rgba(255, 197, 49, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 12px 6px rgba(255, 197, 49, 0.42);
+  }
+}
+
+@keyframes floodlight-breathe {
+  0%,
+  100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes tag-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes live-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(47, 191, 113, 0.55);
+  }
+  60% {
+    box-shadow: 0 0 0 6px rgba(47, 191, 113, 0);
+  }
+}
+
+@keyframes lamp-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(31, 157, 91, 0.55);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 24px rgba(31, 157, 91, 0);
+  }
+}
+
 /* ---------- Basics ---------- */
 html {
   background: var(--paper);
+  scroll-behavior: smooth;
 }
 
 * {
@@ -84,6 +159,10 @@ h2 {
   padding: 0 20px 64px;
 }
 
+.page > *:not(.site-header) {
+  animation: page-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .site-header {
   display: flex;
   justify-content: space-between;
@@ -101,6 +180,11 @@ h2 {
   font-weight: 700;
   font-size: 28px;
   letter-spacing: 0.01em;
+  transition: opacity 0.2s ease;
+}
+
+.brand:hover {
+  opacity: 0.9;
 }
 
 /* small floodlight next to the name */
@@ -111,6 +195,7 @@ h2 {
   border-radius: 50%;
   background: var(--lamp);
   box-shadow: 0 0 0 4px rgba(255, 197, 49, 0.3);
+  animation: beacon-glow 3.4s ease-in-out infinite;
 }
 
 .site-nav {
@@ -126,16 +211,23 @@ h2 {
   border-radius: var(--radius);
   font-weight: 500;
   color: var(--ink-soft);
+  transition: color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .site-nav a:hover {
   color: var(--ink);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .nav-icon {
   width: 20px;
   height: 20px;
   flex: none;
+  transition: transform 0.2s ease;
+}
+
+.site-nav a:hover .nav-icon {
+  transform: translateY(-1px);
 }
 
 .site-nav a.active {
@@ -209,6 +301,11 @@ h2 {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 999px;
+  transition: border-color 0.3s ease, transform 0.2s ease;
+}
+
+.signal:hover {
+  border-color: #3a4f69;
 }
 
 .signal-lamp {
@@ -216,6 +313,7 @@ h2 {
   height: 30px;
   border-radius: 50%;
   border: 3px solid var(--ink);
+  transition: background-color 0.35s ease, box-shadow 0.35s ease;
 }
 
 .signal-lamp.stop {
@@ -260,16 +358,6 @@ h2 {
 /* The green lamp sends out a slow, gentle ring while a booking is active */
 .signal-large .signal-lamp.go {
   animation: lamp-pulse 2.6s ease-out infinite;
-}
-
-@keyframes lamp-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(31, 157, 91, 0.55);
-  }
-  70%,
-  100% {
-    box-shadow: 0 0 0 24px rgba(31, 157, 91, 0);
-  }
 }
 
 .signal-large .signal-label {
@@ -334,9 +422,17 @@ h2 {
 
 /* A court panel. The colored left edge shows its state (green = free, red = in use). */
 .court {
+  display: flex;
+  flex-direction: column;
   background: var(--panel);
   border: 1px solid var(--line);
   border-left: 6px solid var(--go);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.35s ease;
+}
+
+.court:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 26px rgba(4, 9, 16, 0.42);
 }
 
 .court[data-busy="true"] {
@@ -344,7 +440,28 @@ h2 {
 }
 
 .court-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   padding: 16px 20px 18px;
+}
+
+.court-actions {
+  margin-top: auto;
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  animation: slide-fade-in 0.2s ease both;
+}
+
+.court-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+  animation: slide-fade-in 0.2s ease both;
 }
 
 .court-body h2 {
@@ -369,6 +486,11 @@ h2 {
   gap: 10px;
   padding: 8px 0;
   cursor: pointer;
+  transition: color 0.18s ease;
+}
+
+.check:hover:not(:has(input:disabled)) {
+  color: #fff;
 }
 
 .check input {
@@ -377,6 +499,11 @@ h2 {
   margin: 2px 0 0;
   accent-color: var(--blue);
   flex: none;
+  transition: transform 0.15s ease;
+}
+
+.check input:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .check em {
@@ -406,7 +533,11 @@ h2 {
   height: 100%;
   object-fit: cover;
   object-position: center 55%;
-  transition: filter 0.4s ease;
+  transition: filter 0.4s ease, transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.court:hover .cd-photo {
+  transform: scale(1.03);
 }
 
 /* In use: the photo is dimmed so the tag stands out */
@@ -426,15 +557,21 @@ h2 {
 
 .cd[data-lit="true"] .cd-glow {
   opacity: 1;
+  animation: floodlight-breathe 3.6s ease-in-out infinite;
 }
 
 /* Amber outline when the customer picks this court */
-.cd[data-selected="true"]::after {
+.cd::after {
   content: "";
   position: absolute;
   inset: 0;
-  box-shadow: inset 0 0 0 5px var(--lamp);
+  box-shadow: inset 0 0 0 0 var(--lamp);
+  transition: box-shadow 0.25s ease;
   pointer-events: none;
+}
+
+.cd[data-selected="true"]::after {
+  box-shadow: inset 0 0 0 5px var(--lamp);
 }
 
 /* "In use" tag in the middle of the photo */
@@ -451,6 +588,8 @@ h2 {
   font-size: 30px;
   line-height: 1.1;
   color: var(--on-light);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  animation: tag-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* "Floodlights on" badge in the bottom-left corner */
@@ -467,6 +606,7 @@ h2 {
   font-size: 14px;
   font-weight: 600;
   color: #fff;
+  animation: slide-fade-in 0.25s ease both;
 }
 
 .cd-lights::before {
@@ -476,6 +616,7 @@ h2 {
   border-radius: 50%;
   background: var(--lamp);
   box-shadow: 0 0 0 3px rgba(255, 197, 49, 0.35);
+  animation: beacon-glow 2.4s ease-in-out infinite;
 }
 
 /* ---------- Booking ticket (also used for the login form) ---------- */
@@ -486,6 +627,7 @@ h2 {
   background: var(--panel);
   border: 1px solid var(--line);
   border-top: 6px solid var(--lamp);
+  transition: box-shadow 0.25s ease;
 }
 
 .layout .ticket {
@@ -513,6 +655,12 @@ h2 {
   color: var(--ink);
   font: inherit;
   font-weight: 400;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.field input:hover,
+.field select:hover {
+  border-color: #677d96;
 }
 
 .field input::placeholder {
@@ -532,6 +680,7 @@ h2 {
   gap: 12px;
   padding-bottom: 6px;
   border-bottom: 1px dashed var(--line);
+  animation: slide-fade-in 0.2s ease both;
 }
 
 .lines dt {
@@ -599,10 +748,16 @@ fieldset.field legend {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.14s ease;
 }
 
 .chip:hover {
   border-color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.chip:active {
+  transform: translateY(0) scale(0.97);
 }
 
 .chip[aria-pressed="true"] {
@@ -633,6 +788,15 @@ fieldset.field select {
   font-weight: 600;
   text-align: center;
   cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.99);
 }
 
 .btn:disabled {
@@ -648,6 +812,7 @@ fieldset.field select {
 
 .btn-primary:hover:not(:disabled) {
   background: var(--blue-dark);
+  box-shadow: 0 6px 16px rgba(47, 111, 208, 0.35);
 }
 
 .btn-secondary {
@@ -656,7 +821,7 @@ fieldset.field select {
   color: var(--ink);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   border-color: var(--ink);
 }
 
@@ -666,9 +831,18 @@ fieldset.field select {
   color: #ff8a90;
 }
 
+.btn-outline-danger:hover:not(:disabled) {
+  background: rgba(239, 91, 99, 0.14);
+}
+
 .btn-danger {
   background: var(--stop-strong);
   color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #b02e36;
+  box-shadow: 0 6px 16px rgba(201, 58, 67, 0.35);
 }
 
 .actions {
@@ -683,12 +857,14 @@ fieldset.field select {
   margin: 0;
   color: #ff8a90;
   font-weight: 600;
+  animation: slide-fade-in 0.2s ease both;
 }
 
 .success-text {
   margin: 14px 0 0;
   color: #6fdc9c;
   font-weight: 600;
+  animation: slide-fade-in 0.25s ease both;
 }
 
 .notice {
@@ -696,6 +872,7 @@ fieldset.field select {
   padding: 12px 14px;
   background: rgba(255, 197, 49, 0.12);
   border-left: 4px solid var(--lamp);
+  animation: slide-fade-in 0.25s ease both;
 }
 
 .notice-alert {
@@ -729,6 +906,14 @@ th {
   font-weight: 600;
 }
 
+tbody tr {
+  transition: background-color 0.15s ease;
+}
+
+tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
 tbody tr:last-child td {
   border-bottom: 0;
 }
@@ -742,6 +927,7 @@ tbody tr:last-child td {
   font-weight: 600;
   background: #243448;
   color: var(--ink);
+  transition: background-color 0.25s ease, color 0.25s ease;
 }
 
 .badge-paid {
@@ -760,7 +946,8 @@ tbody tr:last-child td {
   color: var(--ink-soft);
 }
 
-.badge-refund_needed {
+.badge-refund_needed,
+.badge-reset_refund_needed {
   background: rgba(239, 91, 99, 0.2);
   color: #ff9ba0;
 }
@@ -771,6 +958,7 @@ tbody tr:last-child td {
   background: var(--panel);
   border: 1px solid var(--line);
   border-top: 6px solid var(--lamp);
+  animation: slide-fade-in 0.32s ease both;
 }
 
 /* Scoreboard-style countdown */
@@ -854,10 +1042,12 @@ tbody tr:last-child td {
   height: 9px;
   border-radius: 50%;
   background: var(--go);
+  animation: live-dot 2.2s ease-out infinite;
 }
 
 .updated[data-failed="true"] .updated-dot {
   background: var(--stop);
+  animation: none;
 }
 
 /* One strip of four numbers, like a scoreboard */
@@ -872,6 +1062,11 @@ tbody tr:last-child td {
 .stats > div {
   padding: 16px 20px;
   border-left: 1px solid var(--line);
+  transition: background-color 0.2s ease;
+}
+
+.stats > div:hover {
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .stats > div:first-child {
@@ -928,6 +1123,7 @@ tbody tr:last-child td {
   background: rgba(255, 197, 49, 0.1);
   border: 1px solid rgba(255, 197, 49, 0.35);
   border-left: 6px solid var(--lamp);
+  transition: border-color 0.2s ease;
 }
 
 .demo-box h2 {
@@ -1051,9 +1247,45 @@ tbody tr:last-child td {
 
 /* People who turned off animations get none */
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .page > *:not(.site-header),
+  .brand::before,
   .cd-glow,
-  .cd-photo {
+  .cd-tag,
+  .cd-lights,
+  .cd-lights::before,
+  .updated-dot,
+  .court-actions,
+  .court-confirm-buttons,
+  .lines > div,
+  .error-text,
+  .success-text,
+  .notice,
+  .receipt {
+    animation: none;
+  }
+
+  .cd-glow,
+  .cd-photo,
+  .court,
+  .btn,
+  .chip,
+  .site-nav a,
+  .nav-icon {
     transition: none;
+  }
+
+  .court:hover,
+  .court:hover .cd-photo,
+  .btn:hover:not(:disabled),
+  .btn:active:not(:disabled),
+  .chip:hover,
+  .chip:active,
+  .site-nav a:hover .nav-icon {
+    transform: none;
   }
 
   .signal-large .signal-lamp.go {

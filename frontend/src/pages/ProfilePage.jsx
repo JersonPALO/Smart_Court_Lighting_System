@@ -14,6 +14,7 @@ const STATUS_LABELS = {
   expired: "Expired",
   refund_needed: "Refund needed",
   refunded: "Refunded",
+  reset_refund_needed: "Reset, refund needed",
 };
 
 const formatDate = (value) =>

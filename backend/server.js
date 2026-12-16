@@ -423,9 +423,10 @@ async function initDatabase() {
   //   cancelled       - customer cancelled before paying
   //   expired         - customer never paid within HOLD_MINUTES
   //   refund_needed   - customer paid but the court was already taken (admin must refund)
+  //   reset_refund_needed - the admin reset a court while this paid booking was using it (refund the customer)
   //   refunded        - the admin refunded it and removed the notice
   const statusEnum =
-    "ENUM('pending_payment','paid','completed','cancelled','expired','refund_needed','refunded') NOT NULL DEFAULT 'pending_payment'";
+    "ENUM('pending_payment','paid','completed','cancelled','expired','refund_needed','refunded','reset_refund_needed') NOT NULL DEFAULT 'pending_payment'";
 
   await pool.execute(`
     CREATE TABLE IF NOT EXISTS bookings (
@@ -629,7 +630,7 @@ function serializeBookingRow(row) {
 }
 
 async function getHistory(limit = 100) {
-  const [rows] = await pool.query(`SELECT * FROM bookings ORDER BY created_at DESC LIMIT ?`, [Number(limit)]);
+  const [rows] = await pool.query(`SELECT * FROM bookings ORDER BY created_at DESC, id DESC LIMIT ?`, [Number(limit)]);
   return rows.map(serializeBookingRow);
 }
 
@@ -1118,7 +1119,7 @@ app.get("/api/me/bookings", requireRole("user"), async (req, res) => {
     const [rows] = await pool.query(
       `SELECT booking_ref, book_covered, book_open, light_covered, light_open,
               duration_hours, amount, status, created_at, ends_at
-       FROM bookings WHERE account_username = ? ORDER BY created_at DESC LIMIT 50`,
+       FROM bookings WHERE account_username = ? ORDER BY created_at DESC, id DESC LIMIT 50`,
       [req.auth.sub]
     );
 
@@ -1388,7 +1389,7 @@ app.post("/api/admin/refunds/clear", requireRole("admin"), async (req, res) => {
     const ref = String(req.body?.bookingRef || "");
     if (!BOOKING_REF_PATTERN.test(ref)) return res.status(400).json({ message: "Invalid booking reference." });
 
-    const [result] = await pool.execute(`UPDATE bookings SET status = 'refunded' WHERE booking_ref = ? AND status = 'refund_needed'`, [ref]);
+    const [result] = await pool.execute(`UPDATE bookings SET status = 'refunded' WHERE booking_ref = ? AND status IN ('refund_needed', 'reset_refund_needed')`, [ref]);
     if (result.affectedRows !== 1) return res.status(404).json({ message: "No refund is waiting for that booking." });
 
     await logActivity((await getAdminSettings()).username, "refund_removed", ref);
@@ -1399,20 +1400,102 @@ app.post("/api/admin/refunds/clear", requireRole("admin"), async (req, res) => {
   }
 });
 
-app.post("/api/admin/reset", requireRole("admin"), async (req, res) => {
+// Reset ONE court. If the booking reserved both courts, split it so ONLY the reset
+// court is marked "reset_refund_needed" with its own amount while the other court stays paid.
+app.post("/api/admin/courts/:court/reset", requireRole("admin"), async (req, res) => {
+  const key = req.params.court;
+  if (key !== "covered" && key !== "open") return res.status(400).json({ message: "Unknown court." });
+
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const [courtRows] = await conn.query(`SELECT booking_ref FROM courts WHERE court_key = ? FOR UPDATE`, [key]);
+    const ref = courtRows[0]?.booking_ref || null;
+    let refundFor = null;
+    let refundAmount = 0;
+
+    if (ref) {
+      const [bookingRows] = await conn.query(`SELECT * FROM bookings WHERE booking_ref = ? AND status = 'paid' FOR UPDATE`, [ref]);
+      if (bookingRows.length === 1) {
+        const booking = bookingRows[0];
+        const hasBothCourts = Boolean(booking.book_covered) && Boolean(booking.book_open);
+
+        if (hasBothCourts) {
+          const resetCourtRate = key === "covered" ? RATES.coveredCourt : RATES.openCourt;
+          const resetLightRate =
+            key === "covered"
+              ? booking.light_covered
+                ? RATES.coveredLight
+                : 0
+              : booking.light_open
+                ? RATES.openLight
+                : 0;
+          const resetPartAmount = (resetCourtRate + resetLightRate) * Number(booking.duration_hours);
+          const remainingAmount = Math.max(0, Number(booking.amount) - resetPartAmount);
+
+          const newRefundRef = makeBookingRef();
+          await conn.execute(
+            `INSERT INTO bookings
+              (booking_ref, name_encrypted, book_covered, book_open, light_covered, light_open,
+               duration_hours, amount, status, checkout_session_id, payment_reference_number,
+               ends_at, created_at, paid_at, account_username)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reset_refund_needed', ?, ?, ?, ?, ?, ?)`,
+            [
+              newRefundRef,
+              booking.name_encrypted,
+              key === "covered" ? 1 : 0,
+              key === "open" ? 1 : 0,
+              key === "covered" ? booking.light_covered : 0,
+              key === "open" ? booking.light_open : 0,
+              booking.duration_hours,
+              resetPartAmount,
+              booking.checkout_session_id,
+              booking.payment_reference_number || booking.booking_ref,
+              booking.ends_at,
+              booking.created_at,
+              booking.paid_at,
+              booking.account_username,
+            ]
+          );
+
+          await conn.execute(
+            `UPDATE bookings
+             SET book_covered = ?, book_open = ?, light_covered = ?, light_open = ?, amount = ?
+             WHERE id = ?`,
+            [
+              key === "covered" ? 0 : booking.book_covered,
+              key === "open" ? 0 : booking.book_open,
+              key === "covered" ? 0 : booking.light_covered,
+              key === "open" ? 0 : booking.light_open,
+              remainingAmount,
+              booking.id,
+            ]
+          );
+
+          refundFor = newRefundRef;
+          refundAmount = resetPartAmount;
+        } else {
+          await conn.execute(`UPDATE bookings SET status = 'reset_refund_needed' WHERE id = ?`, [booking.id]);
+          refundFor = ref;
+          refundAmount = Number(booking.amount);
+        }
+      }
+    }
+
     await conn.execute(
-      `UPDATE courts
-       SET occupied = 0, lighting = 0, occupied_by_encrypted = NULL,
-           ends_at = NULL, duration_hours = 0, booking_ref = NULL`
+      `UPDATE courts SET occupied = 0, lighting = 0, occupied_by_encrypted = NULL, ends_at = NULL, duration_hours = 0, booking_ref = NULL
+       WHERE court_key = ?`,
+      [key]
     );
-    await conn.execute(`UPDATE bookings SET status = 'completed' WHERE status = 'paid'`);
-    await conn.execute(`UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment'`);
+
+    // Unpaid bookings waiting for this court are cancelled
+    const column = key === "covered" ? "book_covered" : "book_open";
+    await conn.execute(`UPDATE bookings SET status = 'cancelled' WHERE status = 'pending_payment' AND ${column} = 1`);
+
     await conn.commit();
-    await logActivity("admin", "courts_reset");
-    res.json({ message: "Courts reset." });
+    await logActivity((await getAdminSettings()).username, "court_reset", `${key}${refundFor ? ` ${refundFor}` : ""}`);
+    res.json({ message: "Court reset.", refundFor, refundAmount });
   } catch (err) {
     await conn.rollback();
     console.error(err);

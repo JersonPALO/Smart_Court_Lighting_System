@@ -15,6 +15,7 @@ const STATUS_LABELS = {
   expired: "Expired",
   refund_needed: "Refund needed",
   refunded: "Refunded",
+  reset_refund_needed: "Reset, refund needed",
 };
 
 const formatDate = (value) =>
@@ -45,8 +46,11 @@ function UpdatedAgo({ at, failed }) {
   );
 }
 
+// Bookings the admin still has to refund in PayMongo
+const REFUND_STATUSES = ["refund_needed", "reset_refund_needed"];
+
 // ===== One court's live status =====
-function CourtStatus({ id, title, court }) {
+function CourtStatus({ id, title, court, canReset, confirming, onAsk, onCancel, onConfirm }) {
   return (
     <section className="court" data-busy={court.occupied}>
       <CourtDiagram variant={id} busy={court.occupied} lit={court.lighting} label={`${title}: ${court.occupied ? "in use" : "available"}`} />
@@ -55,6 +59,29 @@ function CourtStatus({ id, title, court }) {
         <p className="court-status">{court.occupied ? `In use by ${court.occupiedBy || "a customer"}` : "Available"}</p>
         <p className="court-note">Lighting: {court.lighting ? "On" : "Off"}</p>
         {court.occupied && <p className="court-note">Booking {court.bookingRef}</p>}
+
+        {/* Bottom right: reset only this court */}
+        {canReset && (
+          <div className="court-actions">
+            {confirming ? (
+              <>
+                {court.occupied && <p className="court-note">The customer using it will need a refund.</p>}
+                <div className="court-confirm-buttons">
+                  <button className="btn btn-danger" onClick={onConfirm}>
+                    Yes, reset
+                  </button>
+                  <button className="btn btn-secondary" onClick={onCancel}>
+                    Keep as is
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button className="btn btn-outline-danger" onClick={onAsk}>
+                Reset
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -65,7 +92,7 @@ export default function AdminDashboardPage() {
   const [lastUpdated, setLastUpdated] = useState(0);
   const [message, setMessage] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false); // two-step reset button
+  const [confirmCourt, setConfirmCourt] = useState(null); // which court is asking "are you sure?"
   const [query, setQuery] = useState(""); // history search box
   const [statusFilter, setStatusFilter] = useState("all"); // history status filter
 
@@ -100,7 +127,7 @@ export default function AdminDashboardPage() {
     return {
       paidToday: paidToday.length,
       incomeToday: paidToday.reduce((sum, item) => sum + item.amount, 0),
-      refunds: history.filter((item) => item.status === "refund_needed").length,
+      refunds: history.filter((item) => REFUND_STATUSES.includes(item.status)).length,
     };
   }, [history]);
 
@@ -116,12 +143,13 @@ export default function AdminDashboardPage() {
 
   const filtersActive = query.trim() !== "" || statusFilter !== "all";
 
-  // Free both courts (history is kept)
-  const resetAll = async () => {
+  // Free one court (history is kept)
+  const resetCourt = async (key) => {
     try {
-      await api.post("/admin/reset");
-      setMessage("Both courts are now free.");
-      setConfirmReset(false);
+      const res = await api.post(`/admin/courts/${key}/reset`);
+      const name = key === "covered" ? "Covered court" : "Open court";
+      setMessage(res.data.refundFor ? `${name} reset. Refund booking ${res.data.refundFor}.` : `${name} is now free.`);
+      setConfirmCourt(null);
       load();
     } catch {
       setMessage("Reset failed. Try again.");
@@ -143,7 +171,7 @@ export default function AdminDashboardPage() {
 
   const isDemo = data.role === "demo"; // the demo account is view-only
   const courtsInUse = Number(data.courts.covered.occupied) + Number(data.courts.open.occupied);
-  const needsRefund = history.filter((item) => item.status === "refund_needed");
+  const needsRefund = history.filter((item) => REFUND_STATUSES.includes(item.status));
 
   // Extra line under each big signal light
   const courtDetail = (court) => (court.occupied ? `In use, booking ${court.bookingRef}` : "No active booking");
@@ -186,14 +214,17 @@ export default function AdminDashboardPage() {
       {needsRefund.length > 0 && (
         <div className="notice notice-alert" role="alert">
           <p>
-            {needsRefund.length} booking{needsRefund.length > 1 ? "s were" : " was"} paid but the court was already taken.
+            {needsRefund.length} booking{needsRefund.length > 1 ? "s need" : " needs"} a refund.
             Refund {needsRefund.length > 1 ? "each one" : "it"} in the PayMongo dashboard
             {isDemo ? "." : ", then remove it here."}
           </p>
           <ul style={{ listStyle: "none", margin: "10px 0 0", padding: 0 }}>
             {needsRefund.map((item) => (
               <li key={item.bookingRef} style={{ display: "flex", alignItems: "center", gap: 12, margin: "6px 0" }}>
-                <span>{item.bookingRef}</span>
+                <span>
+                  {item.bookingRef}{" "}
+                  <small>({item.status === "reset_refund_needed" ? "the court was reset" : "the court was already taken"})</small>
+                </span>
                 {!isDemo && (
                   <button
                     className="btn btn-secondary"
@@ -231,28 +262,21 @@ export default function AdminDashboardPage() {
       </dl>
 
       <div className="courts courts-wide">
-        <CourtStatus id="covered" title="Covered court" court={data.courts.covered} />
-        <CourtStatus id="open" title="Open court" court={data.courts.open} />
+        {["covered", "open"].map((key) => (
+          <CourtStatus
+            key={key}
+            id={key}
+            title={key === "covered" ? "Covered court" : "Open court"}
+            court={data.courts[key]}
+            canReset={!isDemo}
+            confirming={confirmCourt === key}
+            onAsk={() => setConfirmCourt(key)}
+            onCancel={() => setConfirmCourt(null)}
+            onConfirm={() => resetCourt(key)}
+          />
+        ))}
       </div>
 
-      <div className="actions">
-        {/* Only the real admin can reset the courts */}
-        {!isDemo &&
-          (confirmReset ? (
-            <>
-              <button className="btn btn-danger" onClick={resetAll}>
-                Yes, free both courts
-              </button>
-              <button className="btn btn-secondary" onClick={() => setConfirmReset(false)}>
-                Keep as is
-              </button>
-            </>
-          ) : (
-            <button className="btn btn-outline-danger" onClick={() => setConfirmReset(true)}>
-              Reset courts
-            </button>
-          ))}
-      </div>
 
       {message && <p className="success-text">{message}</p>}
 
