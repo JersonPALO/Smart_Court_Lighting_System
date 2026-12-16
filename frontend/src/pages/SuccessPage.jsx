@@ -132,7 +132,7 @@ export default function SuccessPage() {
       )}
 
       <div className="auth-back">
-        <Link className="btn btn-primary" to="/">
+        <Link className="btn btn-primary" to="/book">
           {isPaid ? "Book again" : "Back to booking"}
         </Link>
       </div>

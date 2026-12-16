@@ -17,6 +17,7 @@ import AdminDashboardPage from "./pages/AdminDashboardPage";
 import SuccessPage from "./pages/SuccessPage";
 import CancelPage from "./pages/CancelPage";
 import NotFoundPage from "./pages/NotFoundPage";
+import LandingPage from "./pages/LandingPage";
 import "./GlobalStyle.css";
 
 export default function App() {
@@ -26,7 +27,7 @@ export default function App() {
         <Routes>
           {/* Booking page: only after logging in */}
           <Route
-            path="/"
+            path="/book"
             element={
               <ProtectedRoute area="user">
                 <HomePage />
@@ -34,6 +35,7 @@ export default function App() {
             }
           />
           {/* Customer account */}
+          <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />

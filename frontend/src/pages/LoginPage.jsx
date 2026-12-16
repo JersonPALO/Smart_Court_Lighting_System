@@ -15,7 +15,7 @@ export default function LoginPage() {
   const location = useLocation();
 
   // After logging in, go back to the page the visitor wanted (the booking page by default)
-  const goTo = location.state?.from?.pathname || "/";
+  const goTo = location.state?.from?.pathname || "/book";
 
   // Already logged in? Go straight to the booking page.
   if (isUserLoggedIn()) return <Navigate to={goTo} replace />;

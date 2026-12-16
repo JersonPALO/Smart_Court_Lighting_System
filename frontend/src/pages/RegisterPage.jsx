@@ -31,7 +31,7 @@ export default function RegisterPage() {
         password: form.password,
       });
       setUserToken(res.data.token);
-      navigate("/", { replace: true });
+      navigate("/book", { replace: true });
     } catch (err) {
       setLoading(false);
       setError(err?.response?.data?.message || "Cannot reach the server. Try again.");

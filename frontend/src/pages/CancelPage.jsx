@@ -22,7 +22,7 @@ export default function CancelPage() {
           ? "Nothing was charged. The court will be released automatically in a few minutes."
           : "Nothing was charged and the court is free again."}
       </p>
-      <Link className="btn btn-primary" to="/">
+      <Link className="btn btn-primary" to="/book">
         Back to booking
       </Link>
     </div>

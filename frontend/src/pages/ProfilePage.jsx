@@ -96,7 +96,7 @@ export default function ProfilePage() {
       </div>
 
       <div className="actions">
-        <Link className="btn btn-primary" to="/">
+        <Link className="btn btn-primary" to="/book">
           Go back
         </Link>
         <Link className="btn btn-secondary" to="/change-password">
