@@ -1,77 +1,199 @@
-// ===== CREATE ACCOUNT PAGE: a new customer signs up and is logged in =====
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import api, { setUserToken } from "../api";
-import PasswordInput from "../components/PasswordInput";
+import api from "../api";
 
 export default function RegisterPage() {
-  const [form, setForm] = useState({ name: "", email: "", username: "", password: "", confirm: "" });
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const submit = async (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (loading) return;
     setError("");
 
-    if (form.password !== form.confirm) {
-      setError("The passwords do not match.");
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
       return;
     }
 
-    setLoading(true);
+    setBusy(true);
     try {
-      const res = await api.post("/account/register", {
-        name: form.name,
-        email: form.email,
-        username: form.username,
-        password: form.password,
-      });
-      setUserToken(res.data.token);
-      navigate("/book", { replace: true });
+      await api.post("/account/register", { name, email, username, password });
+      navigate("/login");
     } catch (err) {
-      setLoading(false);
-      setError(err?.response?.data?.message || "Cannot reach the server. Try again.");
+      setError(err.response?.data?.message || "Could not create your account.");
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
     <div className="narrow auth-page">
       <h1 className="title">Create account</h1>
-      <p className="subtitle">Sign up to book a court and see your bookings.</p>
+      <p className="subtitle">Sign up to book a court and to see your bookings.</p>
 
-      <form className="ticket" onSubmit={submit}>
+      <form className="ticket" onSubmit={handleSubmit}>
         <label className="field">
           Full name
-          <input value={form.name} onChange={set("name")} autoComplete="name" maxLength={60} required />
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            autoComplete="name"
+            required
+          />
         </label>
+
         <label className="field">
           Email
-          <input type="email" value={form.email} onChange={set("email")} autoComplete="email" maxLength={100} required />
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+            required
+          />
         </label>
+
         <label className="field">
           Username
-          <input value={form.username} onChange={set("username")} autoComplete="username" maxLength={30} required />
+          <input
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            required
+          />
         </label>
-        <PasswordInput label="Password" autoComplete="new-password" value={form.password} onChange={set("password")} />
-        <PasswordInput label="Confirm password" autoComplete="new-password" value={form.confirm} onChange={set("confirm")} />
-        <p className="subtitle">Use at least 8 characters, with a letter and a number.</p>
 
-        <button className="btn btn-primary" disabled={loading}>
-          {loading ? "Creating account..." : "Create account"}
+        <label className="field">
+          Password
+          <div className="password-wrap">
+            <input
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
+            <button
+              type="button"
+              className="password-toggle"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-pressed={showPassword}
+            >
+              {showPassword ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                  <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                  <line x1="1" y1="1" x2="23" y2="23" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              )}
+            </button>
+          </div>
+        </label>
+
+        <label className="field">
+          Confirm password
+          <div className="password-wrap">
+            <input
+              type={showConfirm ? "text" : "password"}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
+            <button
+              type="button"
+              className="password-toggle"
+              onClick={() => setShowConfirm((prev) => !prev)}
+              aria-label={showConfirm ? "Hide password" : "Show password"}
+              aria-pressed={showConfirm}
+            >
+              {showConfirm ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                  <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                  <line x1="1" y1="1" x2="23" y2="23" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              )}
+            </button>
+          </div>
+        </label>
+
+        <p className="subtitle" style={{ fontSize: 14, margin: "4px 0 14px" }}>
+          Use at least 8 characters, with a letter and a number.
+        </p>
+
+        {error && <p className="error-text">{error}</p>}
+
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          {busy ? "Creating account..." : "Create account"}
         </button>
-
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
-        )}
       </form>
 
-      <p style={{ marginTop: 16 }}>
+      <p className="auth-back">
         Already have an account? <Link to="/login">Log in</Link>
       </p>
     </div>

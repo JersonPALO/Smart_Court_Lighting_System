@@ -1033,15 +1033,18 @@ app.post("/api/account/profile", loginLimiter, requireRole("user"), async (req, 
       username, encryptText(cleanName), encryptText(cleanEmail), emailHash(cleanEmail), me.id,
     ]);
     if (username !== me.username) {
-      // The bookings and any waiting reset links follow the new username
+      // The bookings, activity logs, and any waiting reset links follow the new username
       await conn.execute(`UPDATE bookings SET account_username = ? WHERE account_username = ?`, [username, me.username]);
+      await conn.execute(`UPDATE activity_log SET actor = ? WHERE actor = ?`, [username, me.username]);
       await conn.execute(`UPDATE password_resets SET used = 1 WHERE username = ?`, [me.username]);
+      revokedTokens.set(req.auth.jti, req.auth.exp);
     }
     await conn.commit();
 
-    // The old login carries the old username, so it is replaced by a new one
-    revokedTokens.set(req.auth.jti, req.auth.exp);
-    await logActivity(username, "profile_updated", username !== me.username ? `was ${me.username}` : "");
+    const profileDetails = [`${cleanName} (@${username})`, cleanEmail];
+    if (username !== me.username) profileDetails.push(`was @${me.username}`);
+    await logActivity(username, "profile_updated", profileDetails.join(" · "));
+
     const token = jwt.sign({ role: "user", sub: username }, JWT_SECRET, {
       algorithm: "HS256",
       expiresIn: ADMIN_TOKEN_TTL,
@@ -1083,15 +1086,22 @@ app.post("/api/account/password", loginLimiter, requireRole("user"), async (req,
     if (problem) return res.status(400).json({ message: problem });
 
     await pool.execute(`UPDATE users SET password_hash = ? WHERE username = ?`, [await bcrypt.hash(newPassword, 12), req.auth.sub]);
-    revokedTokens.set(req.auth.jti, req.auth.exp); // this login stops working: log in again
+    revokedTokens.set(req.auth.jti, req.auth.exp); // revoke old token and issue a fresh one
     await logActivity(req.auth.sub, "password_changed");
 
-    res.json({ message: "Password changed. Please log in again." });
+    const token = jwt.sign({ role: "user", sub: req.auth.sub }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+
+    res.json({ token, message: "Password changed." });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Could not change the password." });
   }
 });
+
 
 app.get("/api/me", requireRole("user"), async (req, res) => {
   try {
@@ -1143,6 +1153,37 @@ app.get("/api/me/bookings", requireRole("user"), async (req, res) => {
   }
 });
 
+// The logged-in customer's own activity log (including PayMongo payment events for their bookings)
+app.get("/api/me/activity", requireRole("user"), async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, action, details, created_at
+       FROM activity_log
+       WHERE actor = ?
+          OR (actor = 'paymongo' AND details IN (
+                SELECT booking_ref FROM bookings WHERE account_username = ?
+              ))
+       ORDER BY created_at DESC, id DESC
+       LIMIT 50`,
+      [req.auth.sub, req.auth.sub]
+    );
+
+    res.json({
+      activities: rows.map((row) => ({
+        id: row.id,
+        action: row.action,
+        details: row.details,
+        createdAt: row.created_at,
+      })),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load your activity log." });
+  }
+});
+
+
+
 // ===== ADMIN =====
 
 // Admin login
@@ -1184,13 +1225,15 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
   }
 });
 
-// Admin logout: the token stops working immediately
-app.post("/api/auth/logout", requireRole("admin", "demo"), (req, res) => {
+// Admin logout: the token stops working immediately and the logout is recorded
+app.post("/api/auth/logout", requireRole("admin", "demo"), async (req, res) => {
   revokedTokens.set(req.admin.jti, req.admin.exp);
+  const actor = req.admin.role === "demo" ? DEMO_USER : (await getAdminSettings()).username;
+  await logActivity(actor, "admin_logout");
   res.json({ message: "Logged out" });
 });
 
-// Admin: dashboard data (includes names and the full booking history)
+
 // Admin changes their own password (needs the current password)
 app.post("/api/admin/password", loginLimiter, requireRole("admin"), async (req, res) => {
   try {
@@ -1218,15 +1261,22 @@ app.post("/api/admin/password", loginLimiter, requireRole("admin"), async (req, 
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
       [await bcrypt.hash(newPassword, 12)]
     );
-    revokedTokens.set(req.admin.jti, req.admin.exp); // this login stops working: log in again
+    revokedTokens.set(req.admin.jti, req.admin.exp);
     await logActivity(admin.username, "admin_password_changed");
 
-    res.json({ message: "Password changed. Please log in again." });
+    const token = jwt.sign({ role: "admin" }, JWT_SECRET, {
+      algorithm: "HS256",
+      expiresIn: ADMIN_TOKEN_TTL,
+      jwtid: crypto.randomUUID(),
+    });
+
+    res.json({ token, message: "Password changed." });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Could not change the password." });
   }
 });
+
 
 app.get("/api/admin/dashboard", requireRole("admin", "demo"), async (req, res) => {
   try {
@@ -1374,7 +1424,12 @@ app.post("/api/admin/profile", loginLimiter, requireRole("admin"), async (req, r
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
       [username, cleanTitle, encryptText(cleanEmail), emailHash(cleanEmail)]
     );
-    await logActivity(username, "admin_profile_updated");
+
+    if (username !== admin.username) {
+      await pool.execute(`UPDATE activity_log SET actor = ? WHERE actor = ?`, [username, admin.username]);
+    }
+
+    await logActivity(username, "admin_profile_updated", username !== admin.username ? `was ${admin.username}` : "");
 
     res.json({ message: "Profile updated." });
   } catch (err) {
@@ -1382,6 +1437,76 @@ app.post("/api/admin/profile", loginLimiter, requireRole("admin"), async (req, r
     res.status(500).json({ message: "Could not update the profile." });
   }
 });
+
+// Everything the admin has done (logins, logouts, court resets, cleared refunds, profile/password changes)
+// The activity log shown on the admin profile.
+//   ?who=all        -> everything customers and the admin did (payments count for the customer)
+//   ?who=admin      -> only the admin's own actions (the default)
+//   ?who=<username> -> one customer's actions
+// The demo account only ever sees its own actions.
+app.get("/api/admin/activity", requireRole("admin", "demo"), async (req, res) => {
+  try {
+    const adminActions = [
+      "admin_login",
+      "admin_login_failed",
+      "admin_logout",
+      "admin_password_change_failed",
+      "admin_password_changed",
+      "admin_reset_requested",
+      "admin_password_reset",
+      "admin_profile_edit_failed",
+      "admin_profile_updated",
+      "refund_removed",
+      "court_reset",
+    ];
+
+    // A payment is saved under "paymongo", so it is matched to the customer who owns the booking
+    const select = `SELECT a.id, a.actor, a.action, a.details, a.created_at, b.account_username AS owner
+                    FROM activity_log a
+                    LEFT JOIN bookings b ON a.actor = 'paymongo' AND b.booking_ref = a.details`;
+    const order = `ORDER BY a.created_at DESC, a.id DESC LIMIT 100`;
+
+    const who = typeof req.query.who === "string" ? req.query.who : "admin";
+    let rows;
+
+    if (req.admin.role === "demo") {
+      [rows] = await pool.query(`${select} WHERE a.actor = ? ${order}`, [DEMO_USER]);
+    } else if (who === "all") {
+      [rows] = await pool.query(`${select} WHERE a.actor <> ? ${order}`, [DEMO_USER]);
+    } else if (who === "admin") {
+      [rows] = await pool.query(`${select} WHERE a.action IN (?) AND a.actor <> ? ${order}`, [adminActions, DEMO_USER]);
+    } else if (USERNAME_PATTERN.test(who)) {
+      [rows] = await pool.query(`${select} WHERE a.actor = ? OR b.account_username = ? ${order}`, [who, who]);
+    } else {
+      return res.status(400).json({ message: "Unknown activity filter." });
+    }
+
+    res.json({
+      activities: rows.map((row) => ({
+        id: row.id,
+        actor: row.actor === "paymongo" ? row.owner || "PayMongo" : row.actor,
+        action: row.action,
+        details: row.details,
+        createdAt: row.created_at,
+      })),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load the activity log." });
+  }
+});
+
+// The customers the admin can pick in the activity log filter
+app.get("/api/admin/activity/users", requireRole("admin"), async (req, res) => {
+  try {
+    const [rows] = await pool.query(`SELECT username, name_encrypted FROM users ORDER BY username`);
+    res.json({ users: rows.map((row) => ({ username: row.username, name: safeDecryptText(row.name_encrypted) })) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Failed to load the customers." });
+  }
+});
+
 
 // The admin refunded a booking in PayMongo, so the notice can be removed
 app.post("/api/admin/refunds/clear", requireRole("admin"), async (req, res) => {

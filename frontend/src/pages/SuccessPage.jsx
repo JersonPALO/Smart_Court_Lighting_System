@@ -109,7 +109,7 @@ export default function SuccessPage() {
   } else if (isPaid) {
     heading = "Payment successful";
     text = "Your court is ready. Enjoy your game!";
-  } else if (status === "refund_needed") {
+  } else if (status === "refund_needed" || status === "reset_refund_needed") {
     heading = "Payment received, court not available";
     text = `Someone else took the court first. Show reference ${bookingRef} to the staff to get your money back.`;
   } else if (status === "cancelled" || status === "expired") {
